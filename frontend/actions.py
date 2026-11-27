@@ -25,12 +25,17 @@ from frontend.state import (
     reset_pipeline,
     set_stage_status,
 )
+from pathlib import Path
+
 from services.input_preparation import (
     DocumentReadError,
     SourceDocument,
-    read_documents,
+    read_documents_tolerant,
     save_requirements_text,
 )
+from services.pdf_transcription import make_pdf_reader
+from services.processing_report import read_error_item, read_fallback_item, save_report
+from services.requirements_consolidation import consolidate_requirements
 from services.json_generation import JsonGenerationError
 from services.llm_types import IncompleteResponseError
 from services.prompt_builder import InitiativeData, PromptBuildError, build_requirements_prompt
@@ -74,6 +79,7 @@ def run_generation(update_ui: UpdateUi) -> None:
         ("inputs", lambda report: _work_prepare_inputs(state, report)),
         ("prompt1", lambda report: _work_write_prompt1(state)),
         ("requirements", lambda report: _work_generate_requirements(state, report)),
+        ("consolidate", lambda report: _work_consolidate(state, report)),
         ("ui", lambda report: _work_analyze_ui(state, report)),
         ("prompt2", lambda report: _work_plan_test_cases(state)),
         ("test_cases", lambda report: _work_generate_test_cases(state, report)),
@@ -149,15 +155,27 @@ def _work_prepare_inputs(state: AppState, report: Callable[[str], None]) -> str:
         SourceDocument(ref.name, read_document_bytes(ref, state))
         for ref in selected_documents(state)
     ]
-    texts = read_documents(
+    # PDFs are transcribed by Gemini (text, tables, images); Word and Excel are read by code.
+    pdf_reader = make_pdf_reader(
+        lambda: _connect_gemini(report),
+        report,
+        lambda name, reason: state.report_items.append(
+            read_fallback_item(name, reason)
+        ),
+    )
+    texts, skipped = read_documents_tolerant(
         documents,
         lambda index, total, name: report(f"Reading {index}/{total}: {name}"),
+        readers={".pdf": pdf_reader},
     )
+    # Unreadable PDF/Word/Excel files are left out and listed in the Report.
+    state.report_items.extend(read_error_item(name, message) for name, message in skipped)
     text = "\n".join(texts)
     save_requirements_text(text)
     state.source_texts = texts
     state.requirements_text = text
-    return f"{len(documents)} documents read · {len(text):,} characters"
+    left_out = [f"{len(skipped)} not readable (see the Report)"] if skipped else []
+    return " · ".join([f"{len(texts)} documents read", f"{len(text):,} characters", *left_out])
 
 
 def _work_write_prompt1(state: AppState) -> str:
@@ -176,6 +194,31 @@ def _work_generate_requirements(state: AppState, report: Callable[[str], None]) 
     count = len(result.data["requirements"])
     return " · ".join(
         [f"{count} requirements", "JSON saved", *_requests(result.parts), _elapsed(started)]
+    )
+
+
+def _work_consolidate(state: AppState, report: Callable[[str], None]) -> str:
+    """Consolidation stage: merge similar requirements of different documents.
+
+    Only with at least one PDF/Word/Excel document selected; with Markdown only the
+    requirements are left exactly as extracted and the stage is skipped.
+    """
+    names = [ref.name for ref in selected_documents(state)]
+    if all(Path(name).suffix.lower() == ".md" for name in names):
+        return "Markdown only · skipped"
+
+    gemini = _connect_gemini(report)
+    started = time.monotonic()
+    result = consolidate_requirements(json.loads(state.requirements_json), gemini, report)
+    state.requirements_json = result.text
+    state.report_items.extend(result.report)
+    save_report(state.report_items)
+    return " · ".join(
+        [
+            f"{result.merged_groups} merges ({result.removed} duplicate requirements removed)",
+            f"{len(result.data['requirements'])} requirements",
+            _elapsed(started),
+        ]
     )
 
 

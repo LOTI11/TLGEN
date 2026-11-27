@@ -16,7 +16,7 @@ DOCUMENTS_DIR = Path(
     os.environ.get("TLGEN_DOCUMENTS_DIR", PROJECT_ROOT / "data" / "input" / "confluence")
 )
 
-SUPPORTED_EXTENSIONS: tuple[str, ...] = ("md",)
+SUPPORTED_EXTENSIONS: tuple[str, ...] = ("md", "pdf", "docx", "xlsx")
 
 # Directory scanned for the "UI designs" tab (screens exported from Figma).
 # Override with the TLGEN_UI_DIR environment variable.
@@ -33,9 +33,14 @@ PROGRESS_STEP = 4
 
 # Backend pipeline stages shown in the progress screen: (key, label, description)
 PIPELINE_STAGES: tuple[tuple[str, str, str], ...] = (
-    ("inputs", "Prepare inputs", "Documents and user data"),
+    ("inputs", "Prepare inputs", "Documents (PDFs transcribed by Gemini) and user data"),
     ("prompt1", "Write prompt 1", "Requirements extraction prompt"),
     ("requirements", "Generate requirements", "Requirements JSON"),
+    (
+        "consolidate",
+        "Consolidate requirements",
+        "Merge similar requirements of different documents (only with PDF/Word/Excel)",
+    ),
     ("ui", "Analyze UI designs", "Figma screens → UI spec JSON"),
     ("prompt2", "Plan test cases", "Split by user story"),
     ("test_cases", "Generate test cases", "Case list and steps per user story, checked"),

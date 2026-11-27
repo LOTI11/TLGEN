@@ -24,6 +24,11 @@ def step_title(title: str, icon: str, caption: str | None = None) -> None:
 _MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|~<>$])")
 
 
+def escape_markdown(value: str) -> str:
+    """Text shown literally by ``st.markdown`` (special characters escaped)."""
+    return _MARKDOWN_SPECIAL.sub(lambda m: "\\" + m.group(1), value)
+
+
 def labeled_value(container: DeltaGenerator, label: str, value: str) -> None:
     """Read-only 'label / value' pair; the value is shown literally (no Markdown)."""
     escaped = _MARKDOWN_SPECIAL.sub(lambda m: "\\" + m.group(1), value) if value else "—"

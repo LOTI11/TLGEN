@@ -65,6 +65,8 @@ class AppState:
     export_file: str = ""
     # Non-blocking notices for the user (e.g. JSON repaired automatically).
     warnings: list[str] = field(default_factory=list)
+    # Report of the issues found while processing the documents (see services.processing_report).
+    report_items: list[dict] = field(default_factory=list)
 
 
 def get_state() -> AppState:
@@ -98,3 +100,4 @@ def reset_pipeline() -> None:
     state.boost_report_json = ""
     state.export_file = ""
     state.warnings = []
+    state.report_items = []

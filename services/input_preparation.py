@@ -5,12 +5,13 @@ sui documenti selezionati invece che su una cartella fissa).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 
 from docx import Document
+from openpyxl import load_workbook
 from pypdf import PdfReader
 
 from dev.ReqCollector import MarkdownReader
@@ -54,11 +55,30 @@ def _read_pdf(content: bytes) -> str:
     return "\n".join((page.extract_text() or "") for page in reader.pages)
 
 
+def _read_xlsx(content: bytes) -> str:
+    """Ogni foglio con dati diventa un blocco di righe con le celle separate da ' | '."""
+    workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+    try:
+        parts: list[str] = []
+        for sheet in workbook.worksheets:
+            rows = []
+            for row in sheet.iter_rows(values_only=True):
+                cells = ["" if value is None else str(value).strip() for value in row]
+                if any(cells):
+                    rows.append(" | ".join(cells))
+            if rows:
+                parts.append(f"## Foglio: {sheet.title}\n" + "\n".join(rows))
+        return "\n\n".join(parts)
+    finally:
+        workbook.close()
+
+
 _READERS: dict[str, Callable[[bytes], str]] = {
     ".md": _decode_text,
     ".json": _decode_text,
     ".docx": _read_docx,
     ".pdf": _read_pdf,
+    ".xlsx": _read_xlsx,
 }
 
 
@@ -114,6 +134,44 @@ def read_documents(
     if errors:
         raise DocumentReadError("\n".join(errors))
     return contents
+
+
+def read_documents_tolerant(
+    documents: Sequence[SourceDocument],
+    on_progress: ProgressCallback | None = None,
+    readers: Mapping[str, Callable[[SourceDocument], str]] | None = None,
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Come ``read_documents``, ma un PDF/Word/Excel illeggibile viene escluso, non blocca.
+
+    Restituisce i testi leggibili e l'elenco (nome, errore) dei documenti esclusi, da
+    segnalare nel Report. ``readers`` sostituisce ``extract_text`` per le estensioni indicate
+    (es. ``{".pdf": ...}``) e deve sollevare DocumentReadError se non riesce. Un ``.md`` illeggibile continua a sollevare DocumentReadError
+    (comportamento invariato); lo stesso se non resta alcun documento leggibile.
+    """
+    if not documents:
+        raise DocumentReadError("Nessun documento selezionato.")
+
+    contents: list[str] = []
+    errors: list[str] = []
+    skipped: list[tuple[str, str]] = []
+    for index, document in enumerate(documents, start=1):
+        if on_progress:
+            on_progress(index, len(documents), document.name)
+        suffix = Path(document.name).suffix.lower()
+        try:
+            text = (readers or {}).get(suffix, extract_text)(document)
+        except DocumentReadError as exc:
+            if Path(document.name).suffix.lower() == ".md":
+                errors.append(str(exc))
+            else:
+                skipped.append((document.name, str(exc)))
+        else:
+            contents.append(MarkdownReader.format_document(document.name, text))
+
+    errors.extend(message for _, message in skipped if not contents)
+    if errors:
+        raise DocumentReadError("\n".join(errors))
+    return contents, skipped
 
 
 def save_requirements_text(text: str, path: Path = REQUIREMENTS_TEXT_FILE) -> Path:

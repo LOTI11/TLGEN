@@ -124,7 +124,7 @@ class UserStory:
 def use_case_name(source_id: str) -> str:
     """source_id senza estensione del file (regola di requirement_use_case)."""
     name = (source_id or "").strip()
-    return re.sub(r"\.(md|pdf|docx|json|txt)$", "", name, flags=re.IGNORECASE)
+    return re.sub(r"\.(md|pdf|docx|xlsx|json|txt)$", "", name, flags=re.IGNORECASE)
 
 
 def _story_key(source_id: str) -> str:

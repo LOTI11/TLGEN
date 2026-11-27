@@ -16,7 +16,7 @@ def selected_document_count(state: AppState) -> int:
 def validate_documents(state: AppState) -> list[str]:
     if selected_document_count(state) == 0:
         return [
-            "Select at least one user story (.md) or upload a new one: "
+            "Select at least one user story (.md, .pdf, .docx, .xlsx) or upload a new one: "
             "the UI designs alone are not enough."
         ]
     return []

@@ -18,6 +18,8 @@ from frontend.ui import card, step_title
 
 _FILE_ICONS = {
     ".md": ":material/description:",
+    ".docx": ":material/article:",
+    ".xlsx": ":material/table_chart:",
     ".png": ":material/image:",
     ".pdf": ":material/picture_as_pdf:",
 }
@@ -27,7 +29,8 @@ _GROUP_TEXT = {
     "stories": (
         "User stories",
         ":material/description:",
-        "Required. The functional source of the requirements and of the test cases.",
+        "Required. The functional source of the requirements and of the test cases "
+        "(Markdown, PDF, Word and Excel documents are treated alike).",
         "User story",
     ),
     "ui": (

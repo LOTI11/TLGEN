@@ -17,7 +17,8 @@ from frontend.state import (
     STAGE_RUNNING,
     AppState,
 )
-from frontend.ui import card, step_title
+from frontend.ui import card, escape_markdown, labeled_value, step_title
+from services.processing_report import CATEGORIES, NO_ISSUES_TEXT, group_by_category
 from services.test_list_export import XLSM_MIME_TYPE
 
 # status -> (label, glyph shown in the circle; None = stage number)
@@ -121,6 +122,49 @@ def render_progress_step(state: AppState) -> None:
         _render_completion(state)
     _render_test_count_summary(state)
     _render_boost_summary(state)
+    _render_report(state)
+
+
+def _render_report_item(item: dict) -> None:
+    """One issue: requirement and documents on top, the two values side by side, then decision."""
+    with st.container(border=True):
+        requirement = item.get("requirement") or ""
+        source = item.get("requirement_source") or ""
+        sources = ", ".join(item.get("sources") or [])
+        if requirement:
+            st.markdown(f"**{escape_markdown(requirement)}**")
+            st.caption(
+                f"Requisito · {escape_markdown(source)}" if source else "Requisito"
+            )
+        if sources:
+            st.caption(f"Documenti coinvolti: {escape_markdown(sources)}")
+        primary, other = item.get("primary_value") or "", item.get("other_value") or ""
+        if primary or other:
+            primary_col, other_col = st.columns(2)
+            labeled_value(primary_col, "Documento prioritario", primary)
+            labeled_value(other_col, "Altro documento", other)
+        if item.get("decision"):
+            st.markdown(f"**Decisione:** {escape_markdown(item['decision'])}")
+        if item.get("reason"):
+            st.caption(f"Motivazione: {escape_markdown(item['reason'])}")
+
+
+def _render_report(state: AppState) -> None:
+    """Report: issues found while processing the documents, grouped by type."""
+    finished = all(s == STAGE_DONE for s in state.stage_status.values())
+    if not state.report_items and not finished:
+        return
+    with card("report"):
+        st.markdown("#### Report")
+        if not state.report_items:
+            st.info(NO_ISSUES_TEXT, icon=":material/check_circle:")
+            return
+        for key, items in group_by_category(state.report_items).items():
+            title, description = CATEGORIES[key]
+            with st.expander(f"{title} · {len(items)}"):
+                st.caption(description)
+                for item in items:
+                    _render_report_item(item)
 
 
 def _render_boost_summary(state: AppState) -> None:

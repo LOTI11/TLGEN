@@ -459,3 +459,47 @@ def test_boost_stage_completes_the_cases_when_on(tmp_path, monkeypatch):
     )
     assert (tmp_path / "pre.json").is_file() and (tmp_path / "report.json").is_file()
     assert json.loads(state.boost_report_json)["buckets"][0]["obiettivo"] == 3
+
+
+def test_generation_screen_shows_report_grouped_by_category(docs_dir, tmp_path):
+    from services.processing_report import make_item, read_error_item
+
+    export = tmp_path / "Export.xlsm"
+    export.write_bytes(b"xlsm")
+    at = _app()
+    state = _state(at)
+    state.step = len(STEPS) - 1
+    state.stage_status = {key: STAGE_DONE for key, _, _ in PIPELINE_STAGES}
+    state.export_file = str(export)
+    state.report_items = [
+        make_item(
+            "conflitto_fonti",
+            requirement="Gestione OTP",
+            requirement_source="Login.md",
+            sources=["Login.md", "Specifiche.pdf"],
+            primary_value="3 tentativi",
+            other_value="5 tentativi",
+            decision="Mantenuto il valore del .md",
+            reason="Il .md è prioritario",
+        ),
+        read_error_item("rotto.pdf", "nessun testo estratto"),
+    ]
+    at.run()
+    assert not at.exception
+    titles = [e.label for e in at.expander]
+    assert "Conflitti tra fonti · 1" in titles
+    assert "Errori di elaborazione documenti · 1" in titles
+    assert not any("Nessuna problematica" in i.value for i in at.info)
+
+
+def test_generation_screen_reports_no_issues_when_done(docs_dir, tmp_path):
+    export = tmp_path / "Export.xlsm"
+    export.write_bytes(b"xlsm")
+    at = _app()
+    state = _state(at)
+    state.step = len(STEPS) - 1
+    state.stage_status = {key: STAGE_DONE for key, _, _ in PIPELINE_STAGES}
+    state.export_file = str(export)
+    at.run()
+    assert not at.exception
+    assert any(i.value == "Nessuna problematica rilevata durante l'elaborazione." for i in at.info)

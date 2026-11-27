@@ -56,3 +56,49 @@ class DetailCase(BaseModel):
 
 class DetailResponse(BaseModel):
     test_cases: list[DetailCase]
+
+
+# ------------------------------------------------- consolidamento dei requisiti
+
+
+class ReportCategory(str, Enum):
+    """Categorie del Report che il modello può segnalare (vedi ``services.processing_report``)."""
+
+    CONFLITTO_FONTI = "conflitto_fonti"
+    CONFLITTO_SECONDARI = "conflitto_secondari"
+    POSSIBILE_DUPLICATO = "possibile_duplicato"
+    AMBIGUO = "ambiguo"
+    NON_UTILIZZATO = "non_utilizzato"
+
+
+class MergedRequirement(BaseModel):
+    """Requisito unico risultante dall'unione di requisiti simili di documenti diversi."""
+
+    title: str
+    description: str
+    acceptance_criteria: list[str]
+    business_rules: list[str]
+    systems: list[str]
+    platforms: list[str]
+
+
+class MergeGroup(BaseModel):
+    requirement_refs: list[str]  # riferimenti dei requisiti uniti, es. ["R2", "R7"]
+    merged: MergedRequirement
+    reason: str
+
+
+class ReportEntry(BaseModel):
+    category: ReportCategory
+    requirement_ref: str  # riferimento del requisito coinvolto, es. "R3" ("" se nessuno)
+    requirement: str  # titolo del requisito (usato solo se il riferimento non è valido)
+    sources: list[str]
+    primary_value: str
+    other_value: str
+    decision: str
+    reason: str
+
+
+class ConsolidationResponse(BaseModel):
+    merges: list[MergeGroup]
+    report: list[ReportEntry]

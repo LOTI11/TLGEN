@@ -25,6 +25,9 @@ FINAL_PROMPT_DIR = PROJECT_ROOT / "parser" / "finalPrompt"
 # Stessi percorsi usati da main.py.
 REQUIREMENTS_PROMPT_TEMPLATE = PROMPT_DIR / "parser.md"
 REQUIREMENTS_PROMPT_FINAL = FINAL_PROMPT_DIR / "finalParser.md"
+PDF_TRANSCRIPTION_PROMPT_TEMPLATE = PROMPT_DIR / "pdfTranscription.md"
+CONSOLIDATION_PROMPT_TEMPLATE =PROMPT_DIR / "consolidation.md"
+CONSOLIDATION_PROMPT_FINAL = FINAL_PROMPT_DIR / "finalConsolidation.md"
 UI_PROMPT_TEMPLATE = PROMPT_DIR / "uiParser.md"
 UI_PROMPT_FINAL = FINAL_PROMPT_DIR / "finalUi.md"
 # Casi di test in due fasi: elenco dei casi per user story, poi step a gruppi di casi.
@@ -170,6 +173,25 @@ def build_requirements_prompt(
         },
     )
     return _merge_and_save(template, requirements_text, output_file)
+
+
+def build_pdf_transcription_prompt(template_file: Path = PDF_TRANSCRIPTION_PROMPT_TEMPLATE) -> str:
+    """Prompt di trascrizione di un PDF: solo il template (il PDF viene allegato)."""
+    return _render(template_file, "Template del prompt di trascrizione PDF")
+
+
+def build_consolidation_prompt(
+    requirements: Sequence[Mapping[str, Any]],
+    template_file: Path = CONSOLIDATION_PROMPT_TEMPLATE,
+    output_file: Path | None = CONSOLIDATION_PROMPT_FINAL,
+) -> str:
+    """Prompt di consolidamento: template + requisiti (``requirements`` con il campo ``ref``)."""
+    if not requirements:
+        raise PromptBuildError("Nessun requisito da consolidare.")
+    template = _render(template_file, "Template del prompt di consolidamento")
+    return _merge_and_save(
+        template, _section("REQUISITI ESTRATTI", compact_json(list(requirements))), output_file
+    )
 
 
 def build_ui_prompt(
