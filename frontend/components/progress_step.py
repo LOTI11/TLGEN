@@ -2,15 +2,14 @@ from __future__ import annotations
 
 import html
 import json
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import streamlit as st
-from streamlit.delta_generator import DeltaGenerator
 
-from frontend.actions import on_generate_clicked, run_generation
+from frontend.actions import is_generating, on_generate_clicked, on_stop_clicked, start_generation
 from frontend.config import PIPELINE_STAGES
 from frontend.state import (
+    STAGE_CANCELLED,
     STAGE_DONE,
     STAGE_ERROR,
     STAGE_PENDING,
@@ -21,12 +20,16 @@ from frontend.ui import card, escape_markdown, labeled_value, step_title
 from services.processing_report import CATEGORIES, NO_ISSUES_TEXT, group_by_category
 from services.test_list_export import XLSM_MIME_TYPE
 
+# Seconds between two redraws of the live board while the pipeline runs.
+POLL_SECONDS = 1.5
+
 # status -> (label, glyph shown in the circle; None = stage number)
 _STATUS_DISPLAY = {
     STAGE_PENDING: ("Waiting", None),
     STAGE_RUNNING: ("In progress", None),
     STAGE_DONE: ("Completed", "✓"),
     STAGE_ERROR: ("Error", "!"),
+    STAGE_CANCELLED: ("Stopped", "■"),
 }
 
 # Stage key -> (expander title, state attribute holding the output, code language).
@@ -42,16 +45,6 @@ STAGE_OUTPUTS: dict[str, tuple[str, str, str | None]] = {
 }
 
 
-@dataclass
-class _Board:
-    """Elements created once per run and updated in place (no full redraw)."""
-
-    progress: DeltaGenerator
-    cards: dict[str, DeltaGenerator]
-    outputs: dict[str, DeltaGenerator]
-    shown: set[str] = field(default_factory=set)
-
-
 def _stage_card(number: int, label: str, description: str, status: str, detail: str) -> str:
     status_label, glyph = _STATUS_DISPLAY[status]
     detail_html = f'<div class="tl-stage-detail">{html.escape(detail)}</div>' if detail else ""
@@ -64,61 +57,103 @@ def _stage_card(number: int, label: str, description: str, status: str, detail: 
     )
 
 
-def _build_board() -> _Board:
-    progress = st.progress(0.0)
-    cards: dict[str, DeltaGenerator] = {}
-    outputs: dict[str, DeltaGenerator] = {}
-    for key, _, _ in PIPELINE_STAGES:
+def _pipeline_bar(state: AppState) -> str:
+    """Step bar of the pipeline: one point per stage, the current one slightly enlarged."""
+    items = []
+    for number, (key, label, _) in enumerate(PIPELINE_STAGES, start=1):
+        status = state.stage_status[key]
+        glyph = _STATUS_DISPLAY[status][1] or number
+        current = ' aria-current="step"' if status == STAGE_RUNNING else ""
+        items.append(
+            f'<div class="tl-pipe-step {status}" role="listitem"{current}>'
+            f'<div class="tl-pipe-dot">{glyph}</div>'
+            f'<div class="tl-pipe-label">{html.escape(label)}</div></div>'
+        )
+    return (
+        f'<div class="tl-pipe" role="list" aria-label="Generation progress">{"".join(items)}</div>'
+    )
+
+
+def _render_stage_list(state: AppState) -> None:
+    """One card per stage, with its result (collapsible) as soon as it exists."""
+    for number, (key, label, description) in enumerate(PIPELINE_STAGES, start=1):
         with st.container(key=f"stage-{key}"):
-            cards[key] = st.empty()  # stateless card, replaced on every status change
-            outputs[key] = st.container()  # holds the result expander, written once
-    return _Board(progress, cards, outputs)
+            st.html(
+                _stage_card(
+                    number, label, description, state.stage_status[key], state.stage_detail.get(key, "")
+                )
+            )
+            if key in STAGE_OUTPUTS:
+                title, attribute, language = STAGE_OUTPUTS[key]
+                content = getattr(state, attribute)
+                if content:
+                    with st.expander(title):
+                        st.code(content, language=language, wrap_lines=True, height=300)
 
 
-def _show_output(board: _Board, state: AppState, stage_key: str) -> None:
-    """Collapsible result of a stage, shown once right below its card."""
-    if stage_key in board.shown or stage_key not in STAGE_OUTPUTS:
-        return
-    title, attribute, language = STAGE_OUTPUTS[stage_key]
-    content = getattr(state, attribute)
-    if not content:
-        return
-    with board.outputs[stage_key], st.expander(title):
-        st.code(content, language=language, wrap_lines=True, height=300)
-    board.shown.add(stage_key)
-
-
-def _sync(board: _Board, state: AppState) -> None:
-    """Bring the board in line with the state, touching only what changed."""
+def _render_board(state: AppState) -> None:
+    """Step bar, progress line with the Stop button, and the list of stages."""
+    st.html(_pipeline_bar(state))
     total = len(PIPELINE_STAGES)
     done = sum(s == STAGE_DONE for s in state.stage_status.values())
-    board.progress.progress(done / total, text=f"{done} of {total} stages completed")
-    for number, (key, label, description) in enumerate(PIPELINE_STAGES, start=1):
-        board.cards[key].html(
-            _stage_card(
-                number, label, description, state.stage_status[key], state.stage_detail.get(key, "")
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.caption(f"{done} of {total} stages completed")
+        st.space("stretch")
+        if is_generating(state):
+            stopping = state.runner.token.cancelled
+            st.button(
+                "Stopping…" if stopping else "Stop generation",
+                icon=":material/stop_circle:",
+                key="btn_stop",
+                disabled=stopping,
+                on_click=on_stop_clicked,
+                help="Stops the flow and closes every request to Gemini, so no more cost is generated.",
             )
-        )
-        _show_output(board, state, key)
+    _render_stage_list(state)
+
+
+def _render_live(state: AppState) -> None:
+    """The board, redrawn every few seconds while the pipeline runs in its thread."""
+    running = is_generating(state)
+
+    @st.fragment(run_every=POLL_SECONDS if running else None)
+    def live() -> None:
+        if state.runner is not None:
+            state.runner.token.heartbeat()  # the page is open: the run may go on
+        _render_board(state)
+        if running and not is_generating(state):
+            st.rerun()  # the run just ended: redraw the whole page (actions, summaries, report)
+
+    live()
 
 
 def render_progress_step(state: AppState) -> None:
-    step_title("Generation", ":material/rocket_launch:", "Follow the progress of each stage.")
-    board = _build_board()
-    _sync(board, state)
-
-    hint = st.empty()
-    if state.generation_pending:
-        hint.caption("Generation in progress: keep this page open.")
-    run_generation(lambda: _sync(board, state))
-    hint.empty()
+    step_title(
+        "Generation",
+        ":material/rocket_launch:",
+        "Follow the progress of each stage. You can stop the generation at any time.",
+    )
+    start_generation(state)
+    if state.runner is not None:
+        state.runner.token.heartbeat()
+    _render_live(state)
+    if is_generating(state):
+        return  # warnings, summaries and report appear when the run ends
 
     for warning in state.warnings:
         st.warning(warning, icon=":material/warning:")
 
-    if any(s == STAGE_ERROR for s in state.stage_status.values()):
-        _render_error_actions()
-    elif all(s == STAGE_DONE for s in state.stage_status.values()):
+    statuses = state.stage_status.values()
+    if any(s == STAGE_ERROR for s in statuses):
+        _render_retry("Fix the issue above, then try again (Back lets you change the input).")
+    elif any(s == STAGE_CANCELLED for s in statuses):
+        st.warning(
+            "Generation stopped: no further request is sent and the one in progress was closed. "
+            "Requests already completed are still billed.",
+            icon=":material/stop_circle:",
+        )
+        _render_retry("Start again from the beginning, or go Back to change the input.")
+    elif all(s == STAGE_DONE for s in statuses):
         _render_completion(state)
     _render_test_count_summary(state)
     _render_boost_summary(state)
@@ -246,8 +281,8 @@ def _render_test_count_summary(state: AppState) -> None:
             )
 
 
-def _render_error_actions() -> None:
-    st.caption("Fix the issue above, then try again (Back lets you change the input).")
+def _render_retry(caption: str) -> None:
+    st.caption(caption)
     st.button(
         "Retry",
         icon=":material/refresh:",

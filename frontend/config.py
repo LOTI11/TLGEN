@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -10,26 +9,25 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 APP_TITLE = "TLGEN"
 APP_SUBTITLE = "Your Test List ready in minutes"
 
-# Directory scanned for the "Available Documents" section.
-# Override with the TLGEN_DOCUMENTS_DIR environment variable.
-DOCUMENTS_DIR = Path(
-    os.environ.get("TLGEN_DOCUMENTS_DIR", PROJECT_ROOT / "data" / "input" / "confluence")
-)
-
 SUPPORTED_EXTENSIONS: tuple[str, ...] = ("md", "pdf", "docx", "xlsx")
-
-# Directory scanned for the "UI designs" tab (screens exported from Figma).
-# Override with the TLGEN_UI_DIR environment variable.
-UI_DOCUMENTS_DIR = Path(
-    os.environ.get("TLGEN_UI_DIR", PROJECT_ROOT / "data" / "input" / "figma")
-)
 
 UI_EXTENSIONS: tuple[str, ...] = ("png", "pdf")
 
-STEPS: tuple[str, ...] = ("Documents", "Initiative", "Test Data", "Review", "Generation")
+STEPS: tuple[str, ...] = ("Documents", "Initiative & Tests", "Review", "Generation")
 
-REVIEW_STEP = 3
-PROGRESS_STEP = 4
+REVIEW_STEP = 2
+PROGRESS_STEP = 3
+
+# Free-text box "how to set up the tests": maximum length (also applied in the prompt builder).
+TEST_INSTRUCTIONS_MAX_CHARS = 2000
+TEST_INSTRUCTIONS_HELP = (
+    "Facoltativo. Il modello lo usa per impostare i test (priorità, copertura, scenari da "
+    "privilegiare). Non cambia il numero di test né le regole di generazione."
+)
+TEST_INSTRUCTIONS_PLACEHOLDER = (
+    "Es.: dai priorità ai casi negativi; un test per ogni stato del pagamento; "
+    "verifica sempre i messaggi di errore."
+)
 
 # Backend pipeline stages shown in the progress screen: (key, label, description)
 PIPELINE_STAGES: tuple[tuple[str, str, str], ...] = (

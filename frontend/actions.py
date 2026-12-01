@@ -1,21 +1,27 @@
 """CTA handlers: the integration point between the UI and the backend services.
 
-All pipeline stages are connected: inputs, prompt1, requirements, ui, prompt2
-(plan), test_cases, boost (only when Test Boost is on), export. Each one is a ``_work_*`` function run from
-``run_generation`` through ``_run_stage``.
+All pipeline stages are connected: inputs, prompt1, requirements, consolidate, ui, prompt2
+(plan), test_cases, boost (only when Test Boost is on), export. Each one is a ``_work_*``
+function run through ``_run_stage``.
+
+The pipeline runs in a background thread (``PipelineRun``), not in the Streamlit script:
+the page stays responsive, shows the progress by reading the state, and the Stop button
+can close the Gemini requests in flight (``services.cancellation``). The thread never
+calls Streamlit: it only reads and writes the ``AppState`` it is given.
 """
 
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections.abc import Callable
-
-import streamlit as st
+from pathlib import Path
 
 from frontend.config import PROGRESS_STEP
 from frontend.documents import UI_DESIGNS, read_document_bytes, selected_documents
 from frontend.state import (
+    STAGE_CANCELLED,
     STAGE_DONE,
     STAGE_ERROR,
     STAGE_RUNNING,
@@ -25,29 +31,31 @@ from frontend.state import (
     reset_pipeline,
     set_stage_status,
 )
-from pathlib import Path
-
+from services.cancellation import CancelToken, CancellableLlm, PipelineCancelled
 from services.input_preparation import (
     DocumentReadError,
     SourceDocument,
     read_documents_tolerant,
     save_requirements_text,
 )
-from services.pdf_transcription import make_pdf_reader
-from services.processing_report import read_error_item, read_fallback_item, save_report
-from services.requirements_consolidation import consolidate_requirements
 from services.json_generation import JsonGenerationError
 from services.llm_types import IncompleteResponseError
+from services.pdf_transcription import make_pdf_reader
+from services.processing_report import read_error_item, read_fallback_item, save_report
 from services.prompt_builder import InitiativeData, PromptBuildError, build_requirements_prompt
+from services.requirements_consolidation import consolidate_requirements
 from services.requirements_extraction import extract_requirements
 from services.test_boost import bucket_summary, run_boost
 from services.test_case_generation import allocate_targets, generate_test_list, plan_user_stories
 from services.test_list_export import ExportError, export_test_list
 from services.ui_analysis import UiAnalysisError, analyze_ui, prepare_ui_files
 
-UpdateUi = Callable[[], None]
 # A stage worker receives a "report progress" callback and returns the final detail text.
 StageWorker = Callable[[Callable[[str], None]], str]
+
+# Without a sign of life from the page for this long (tab closed, connection lost) the run
+# stops by itself. Browsers slow the timers of hidden tabs to about one a minute.
+HEARTBEAT_TIMEOUT_SECONDS = 300.0
 
 # Errors that a stage may raise and that must be shown to the user.
 _STAGE_ERRORS = (
@@ -61,6 +69,35 @@ _STAGE_ERRORS = (
 )
 
 
+class PipelineRun:
+    """One background run of the pipeline: its thread, its stop signal and its Gemini client."""
+
+    def __init__(self) -> None:
+        self.token = CancelToken(HEARTBEAT_TIMEOUT_SECONDS)
+        self.thread: threading.Thread | None = None
+        self._llm: CancellableLlm | None = None
+
+    @property
+    def running(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
+
+    def llm(self) -> CancellableLlm:
+        """Gemini client of this run (created once, on first use)."""
+        if self._llm is None:
+            from services.gemini_service import GeminiService  # lazy: heavy Google SDK import
+
+            self._llm = CancellableLlm(GeminiService(), self.token)
+        return self._llm
+
+    def cancel(self) -> None:
+        self.token.cancel()
+
+
+def is_generating(state: AppState) -> bool:
+    run = state.runner
+    return run is not None and run.running
+
+
 def on_generate_clicked() -> None:
     """Generate Test List: reset progress and move to the Generation screen."""
     reset_pipeline()
@@ -68,13 +105,27 @@ def on_generate_clicked() -> None:
     go_to(PROGRESS_STEP)
 
 
-def run_generation(update_ui: UpdateUi) -> None:
-    """Run the pipeline once per click; ``update_ui`` redraws the progress board."""
-    state = get_state()
+def on_stop_clicked() -> None:
+    """Stop button: no further request is sent and the one in flight is closed."""
+    run = get_state().runner
+    if run is not None:
+        run.cancel()
+
+
+def start_generation(state: AppState) -> None:
+    """Start the pipeline in a background thread, once per click."""
     if not state.generation_pending:
         return
     state.generation_pending = False
+    run = PipelineRun()
+    state.runner = run
+    run.thread = threading.Thread(
+        target=_pipeline_thread, args=(state, run), daemon=True, name="tlgen-pipeline"
+    )
+    run.thread.start()
 
+
+def _pipeline_thread(state: AppState, run: PipelineRun) -> None:
     stages: tuple[tuple[str, StageWorker], ...] = (
         ("inputs", lambda report: _work_prepare_inputs(state, report)),
         ("prompt1", lambda report: _work_write_prompt1(state)),
@@ -87,45 +138,43 @@ def run_generation(update_ui: UpdateUi) -> None:
         ("export", lambda report: _work_export(state, report)),
     )
     for key, worker in stages:
-        if not _run_stage(key, worker, update_ui):
+        if not _run_stage(state, run, key, worker):
             return
 
 
-def _run_stage(key: str, worker: StageWorker, update_ui: UpdateUi) -> bool:
-    """Run one stage updating its status; return False if it failed."""
+def _run_stage(state: AppState, run: PipelineRun, key: str, worker: StageWorker) -> bool:
+    """Run one stage updating its status; return False if it failed or was stopped."""
 
     def report(detail: str) -> None:
-        set_stage_status(key, STAGE_RUNNING, detail)
-        update_ui()
+        run.token.raise_if_cancelled()
+        set_stage_status(key, STAGE_RUNNING, detail, state)
 
-    report("Starting…")
     try:
+        report("Starting…")
         detail = worker(report)
+        run.token.raise_if_cancelled()
+    except PipelineCancelled as exc:
+        set_stage_status(key, STAGE_CANCELLED, str(exc) or "Stopped", state)
+        return False
     except _STAGE_ERRORS as exc:
-        set_stage_status(key, STAGE_ERROR, str(exc))
-        update_ui()
+        set_stage_status(key, STAGE_ERROR, str(exc), state)
         return False
-    except Exception as exc:  # Gemini/network errors: show them instead of crashing the page
-        set_stage_status(key, STAGE_ERROR, f"{type(exc).__name__}: {exc}")
-        update_ui()
+    except Exception as exc:  # Gemini/network errors: show them instead of losing the run
+        set_stage_status(key, STAGE_ERROR, f"{type(exc).__name__}: {exc}", state)
         return False
-    set_stage_status(key, STAGE_DONE, detail)
-    update_ui()
+    set_stage_status(key, STAGE_DONE, detail, state)
     return True
 
 
-@st.cache_resource(show_spinner=False)
-def _gemini_service():
-    """One Gemini client shared by all stages and reruns (same model as main.py)."""
-    from services.gemini_service import GeminiService  # lazy: heavy Google SDK import
-
-    return GeminiService()
-
-
-def _connect_gemini(report: Callable[[str], None]):
+def _connect_gemini(state: AppState, report: Callable[[str], None]):
     report("Connecting to Gemini…")
     try:
-        return _gemini_service()
+        run = state.runner
+        if run is not None:
+            return run.llm()
+        from services.gemini_service import GeminiService  # no run: direct use (tests, scripts)
+
+        return GeminiService()
     except Exception as exc:  # missing credentials / invalid .env configuration
         raise JsonGenerationError(f"Configurazione Gemini non valida: {exc}") from exc
 
@@ -157,7 +206,7 @@ def _work_prepare_inputs(state: AppState, report: Callable[[str], None]) -> str:
     ]
     # PDFs are transcribed by Gemini (text, tables, images); Word and Excel are read by code.
     pdf_reader = make_pdf_reader(
-        lambda: _connect_gemini(report),
+        lambda: _connect_gemini(state, report),
         report,
         lambda name, reason: state.report_items.append(
             read_fallback_item(name, reason)
@@ -187,7 +236,7 @@ def _work_write_prompt1(state: AppState) -> str:
 
 def _work_generate_requirements(state: AppState, report: Callable[[str], None]) -> str:
     """Stage 3: extract the requirements (split by documents if the answer is too long)."""
-    gemini = _connect_gemini(report)
+    gemini = _connect_gemini(state, report)
     started = time.monotonic()
     result = extract_requirements(state.source_texts, _initiative_data(state), gemini, report)
     state.requirements_json = result.text
@@ -207,7 +256,7 @@ def _work_consolidate(state: AppState, report: Callable[[str], None]) -> str:
     if all(Path(name).suffix.lower() == ".md" for name in names):
         return "Markdown only · skipped"
 
-    gemini = _connect_gemini(report)
+    gemini = _connect_gemini(state, report)
     started = time.monotonic()
     result = consolidate_requirements(json.loads(state.requirements_json), gemini, report)
     state.requirements_json = result.text
@@ -237,7 +286,7 @@ def _work_analyze_ui(state: AppState, report: Callable[[str], None]) -> str:
     files = prepare_ui_files(
         [SourceDocument(ref.name, read_document_bytes(ref, state, UI_DESIGNS)) for ref in refs]
     )
-    gemini = _connect_gemini(report)
+    gemini = _connect_gemini(state, report)
     started = time.monotonic()
     result = analyze_ui(files, state.requirements_json, gemini, on_status=report)
     state.ui_spec_json = result.text
@@ -285,7 +334,7 @@ def _work_plan_test_cases(state: AppState) -> str:
 
 def _work_generate_test_cases(state: AppState, report: Callable[[str], None]) -> str:
     """Stage 5: case list and steps for each user story, checked against the standard."""
-    gemini = _connect_gemini(report)
+    gemini = _connect_gemini(state, report)
     started = time.monotonic()
     result = generate_test_list(
         json.loads(state.requirements_json),
@@ -295,6 +344,7 @@ def _work_generate_test_cases(state: AppState, report: Callable[[str], None]) ->
         state.test_count,
         state.test_count_mode,
         on_status=report,
+        instructions=state.test_instructions,
     )
     state.test_cases_json = result.text
     if result.warnings:

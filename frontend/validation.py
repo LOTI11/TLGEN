@@ -10,13 +10,13 @@ __all__ = ["INITIATIVE_LABELS", "validate_step"]
 
 def selected_document_count(state: AppState) -> int:
     """Selected user stories (the UI designs are optional and not counted)."""
-    return len(state.selected_repo_documents) + len(state.uploaded_documents)
+    return len(state.uploaded_documents)
 
 
 def validate_documents(state: AppState) -> list[str]:
     if selected_document_count(state) == 0:
         return [
-            "Select at least one user story (.md, .pdf, .docx, .xlsx) or upload a new one: "
+            "Upload at least one requirements document (.md, .pdf, .docx, .xlsx): "
             "the UI designs alone are not enough."
         ]
     return []
@@ -36,14 +36,18 @@ def validate_test_data(state: AppState) -> list[str]:
     return []
 
 
+def validate_setup(state: AppState) -> list[str]:
+    """Initiative & Tests screen: the initiative fields and the number of tests."""
+    return validate_initiative(state) + validate_test_data(state)
+
+
 def validate_review(state: AppState) -> list[str]:
     return []
 
 
 VALIDATORS = (
     validate_documents,
-    validate_initiative,
-    validate_test_data,
+    validate_setup,
     validate_review,
 )
 

@@ -55,8 +55,8 @@
 
 /* ---------- Step content: soft entrance when the step changes ---------- */
 [class*="st-key-step-body-"] { animation: tl-enter-a .26s var(--tl-ease); }
-.st-key-step-body-1, .st-key-step-body-3 { animation-name: tl-enter-b; }
-.st-key-step-body-4 { animation: none; }  /* redrawn live while generating */
+.st-key-step-body-1 { animation-name: tl-enter-b; }
+.st-key-step-body-3 { animation: none; }  /* redrawn live while generating */
 @keyframes tl-enter-a { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes tl-enter-b { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
@@ -128,6 +128,49 @@
   50% { box-shadow: 0 0 0 8px rgba(37, 99, 235, 0); }
 }
 @keyframes tl-pop { 0% { transform: scale(.7); } 70% { transform: scale(1.12); } 100% { transform: scale(1); } }
+
+/* ---------- Generation: pipeline step bar (the current stage is slightly enlarged) ---------- */
+.tl-pipe { display: flex; margin: .5rem 0 .25rem; padding: 0; }
+.tl-pipe-step {
+  flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column;
+  align-items: center; text-align: center;
+}
+.tl-pipe-step::before {  /* line from the previous point */
+  content: ""; position: absolute; top: 1rem; left: -50%; width: 100%; height: 3px;
+  background: var(--tl-border); transform: translateY(-50%); z-index: 0;
+  transition: background-color .4s var(--tl-ease);
+}
+.tl-pipe-step:first-child::before { display: none; }
+.tl-pipe-dot {
+  position: relative; z-index: 1; width: 2rem; height: 2rem; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; font-weight: 600; font-size: .85rem;
+  background: #F3F4F6; color: var(--tl-muted); border: 2px solid var(--tl-border);
+  transition: transform .3s var(--tl-ease), background-color .3s, border-color .3s;
+}
+.tl-pipe-label {
+  margin-top: .45rem; padding: 0 .15rem; font-size: .72rem; line-height: 1.2;
+  color: var(--tl-subtle); overflow-wrap: anywhere;
+}
+.tl-pipe-step.done::before, .tl-pipe-step.running::before,
+.tl-pipe-step.error::before, .tl-pipe-step.cancelled::before { background: var(--tl-success); }
+.tl-pipe-step.done .tl-pipe-dot { background: var(--tl-success); border-color: var(--tl-success); color: #fff; }
+.tl-pipe-step.done .tl-pipe-label { color: var(--tl-muted); }
+.tl-pipe-step.running .tl-pipe-dot {
+  background: var(--tl-primary); border-color: var(--tl-primary); color: #fff;
+  transform: scale(1.3); animation: tl-pulse 1.4s infinite;
+}
+.tl-pipe-step.running .tl-pipe-label { color: var(--tl-text); font-weight: 600; }
+.tl-pipe-step.error .tl-pipe-dot { background: var(--tl-danger); border-color: var(--tl-danger); color: #fff; transform: scale(1.3); }
+.tl-pipe-step.error .tl-pipe-label { color: #B91C1C; font-weight: 600; }
+.tl-pipe-step.cancelled .tl-pipe-dot { background: #F59E0B; border-color: #F59E0B; color: #fff; transform: scale(1.3); }
+.tl-pipe-step.cancelled .tl-pipe-label { color: #B45309; font-weight: 600; }
+@media (max-width: 640px) { .tl-pipe-label { display: none; } }
+
+.tl-stage.cancelled { border-left-color: #F59E0B; background: #FFFBEB; }
+.tl-stage.cancelled .tl-stage-dot { background: #F59E0B; color: #fff; }
+.tl-stage.cancelled .tl-stage-pill { background: #FEF3C7; color: #B45309; }
+.st-key-btn_stop button { border-color: var(--tl-danger); color: var(--tl-danger); }
+.st-key-btn_stop button:hover:not(:disabled) { background: #FEF2F2; border-color: var(--tl-danger); color: #B91C1C; }
 
 /* ---------- Respect the user's motion preference ---------- */
 @media (prefers-reduced-motion: reduce) {

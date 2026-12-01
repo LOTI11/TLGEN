@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 import streamlit as st
 
@@ -14,6 +15,7 @@ STAGE_PENDING = "pending"
 STAGE_RUNNING = "running"
 STAGE_DONE = "done"
 STAGE_ERROR = "error"
+STAGE_CANCELLED = "cancelled"  # stopped by the user
 
 
 def _initial_stage_status() -> dict[str, str]:
@@ -23,11 +25,9 @@ def _initial_stage_status() -> dict[str, str]:
 @dataclass
 class AppState:
     step: int = 0
-    selected_repo_documents: set[str] = field(default_factory=set)
     uploaded_documents: dict[str, bytes] = field(default_factory=dict)
     uploader_nonce: int = 0
     # UI designs (PNG/PDF exported from Figma): optional, same structure as above.
-    selected_repo_ui: set[str] = field(default_factory=set)
     uploaded_ui: dict[str, bytes] = field(default_factory=dict)
     ui_uploader_nonce: int = 0
     initiative: dict[str, str] = field(
@@ -40,12 +40,16 @@ class AppState:
     )
     test_count: int = 0
     test_count_mode: str = DEFAULT_TEST_COUNT_MODE
+    # Free-text instructions on how to set up the tests (optional, Initiative & Tests screen).
+    test_instructions: str = ""
     # Test Boost: complete the short cases to meet the step distribution (off by default).
     test_boost: bool = False
     # Pipeline progress, to be updated by the backend integration.
     stage_status: dict[str, str] = field(default_factory=_initial_stage_status)
     stage_detail: dict[str, str] = field(default_factory=dict)
     generation_pending: bool = False
+    # Background run of the pipeline (frontend.actions.PipelineRun); None when idle.
+    runner: Any = None
     # Output of stage 1 (Prepare inputs): input text for Prompt 1, also per document.
     requirements_text: str = ""
     source_texts: list[str] = field(default_factory=list)
@@ -79,9 +83,14 @@ def go_to(step: int) -> None:
     get_state().step = max(0, min(step, len(STEPS) - 1))
 
 
-def set_stage_status(stage_key: str, status: str, detail: str = "") -> None:
-    """Update one pipeline stage (pending/running/done/error) and its detail text."""
-    state = get_state()
+def set_stage_status(
+    stage_key: str, status: str, detail: str = "", state: AppState | None = None
+) -> None:
+    """Update one pipeline stage (pending/running/done/error/cancelled) and its detail text.
+
+    The pipeline thread passes ``state`` explicitly: it has no Streamlit session context.
+    """
+    state = state or get_state()
     state.stage_status[stage_key] = status
     state.stage_detail[stage_key] = detail
 
@@ -90,6 +99,7 @@ def reset_pipeline() -> None:
     state = get_state()
     state.stage_status = _initial_stage_status()
     state.stage_detail = {}
+    state.runner = None
     state.requirements_text = ""
     state.source_texts = []
     state.requirements_prompt = ""

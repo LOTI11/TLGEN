@@ -332,7 +332,9 @@ class TestListGenerator:
         prompt_dir: Path | None = TEST_CASES_PROMPT_DIR,
         raw_dir: Path | None = TEST_CASES_RAW_DIR,
         partial_file: Path | None = TEST_CASES_PARTIAL_FILE,
+        instructions: str = "",
     ) -> None:
+        self.instructions = instructions
         self.llm = llm
         self.initiative = initiative
         self.on_status = on_status
@@ -382,6 +384,7 @@ class TestListGenerator:
                 known_titles,
                 subset_target,
                 output_file=prompt_file,
+                instructions=self.instructions,
             )
             allowed = {story.ref(i) for i in subset}
             parsed: list[OutlineCase] = []
@@ -440,6 +443,7 @@ class TestListGenerator:
                 story.ui_spec,
                 corrections,
                 output_file=prompt_file,
+                instructions=self.instructions,
             )
             expected = [c.ref for c in subset]
             details: dict[str, DetailCase] = {}
@@ -609,6 +613,7 @@ def generate_test_list(
     count_mode: str,
     on_status: StatusCallback | None = None,
     json_file: Path = TEST_CASES_JSON_FILE,
+    instructions: str = "",
     **paths: Any,
 ) -> GenerationReport:
     """Pianifica per user story e genera la test list completa."""
@@ -616,5 +621,5 @@ def generate_test_list(
     if not stories:
         raise JsonGenerationError("Il JSON dei requisiti non contiene requisiti.")
     allocate_targets(stories, target_count, count_mode)
-    generator = TestListGenerator(llm, initiative, on_status, **paths)
+    generator = TestListGenerator(llm, initiative, on_status, instructions=instructions, **paths)
     return generator.run(stories, json_file, precise=count_mode == COUNT_MODE_PRECISE and bool(target_count))

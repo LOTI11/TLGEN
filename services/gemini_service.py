@@ -1,4 +1,5 @@
 import os
+import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -11,6 +12,7 @@ from google import genai
 from google.genai import errors, types
 from google.oauth2 import service_account
 
+from services.cancellation import CancelToken, PipelineCancelled
 from services.llm_types import (
     Attachment,
     IncompleteResponseError,
@@ -133,6 +135,7 @@ class GeminiService:
         schema: Any = None,
         thinking_budget: int | None = None,
         on_status: StatusCallback | None = None,
+        cancel: CancelToken | None = None,
     ) -> LlmResult:
         """Chiede una risposta JSON e verifica che sia completa.
 
@@ -141,7 +144,9 @@ class GeminiService:
           il massimo di token in uscita;
         - se la risposta è troncata solleva ``TruncatedResponseError`` (il chiamante
           divide il lavoro), se è bloccata ``IncompleteResponseError``;
-        - quota esaurita (429) o servizio non disponibile (500/503): attende e riprova.
+        - quota esaurita (429) o servizio non disponibile (500/503): attende e riprova;
+        - ``cancel``: se viene fermato, le attese terminano e la richiesta in corso viene
+          chiusa (``PipelineCancelled``), così non si consumano altri token.
         """
         if not prompt.strip():
             raise ValueError("Il prompt non può essere vuoto.")
@@ -156,12 +161,12 @@ class GeminiService:
             ),
         )
         contents = self._contents(prompt, files) if files else prompt
+        if cancel is not None:
+            cancel.raise_if_cancelled()
 
         for attempt, delay in enumerate((*RETRY_DELAYS, None), start=1):
             try:
-                response = self.client.models.generate_content(
-                    model=self.model, contents=contents, config=config
-                )
+                response = self._generate(contents, config, cancel)
                 break
             except errors.APIError as exc:
                 if exc.code not in _RETRYABLE_CODES or delay is None:
@@ -169,9 +174,49 @@ class GeminiService:
                 if on_status:
                     reason = "quota reached" if exc.code == 429 else f"service error {exc.code}"
                     on_status(f"Gemini {reason}: waiting {delay}s (retry {attempt})…")
-                self._sleep(delay)
+                if cancel is not None:
+                    cancel.wait(delay)
+                else:
+                    self._sleep(delay)
 
         return self._result(response)
+
+    def _generate(self, contents: Any, config: Any, cancel: CancelToken | None) -> Any:
+        """Una richiesta; con ``cancel`` gira in un thread e può essere chiusa a metà."""
+        if cancel is None:
+            return self.client.models.generate_content(
+                model=self.model, contents=contents, config=config
+            )
+        outcome: dict[str, Any] = {}
+
+        def call() -> None:
+            try:
+                outcome["response"] = self.client.models.generate_content(
+                    model=self.model, contents=contents, config=config
+                )
+            except BaseException as exc:  # riportata al chiamante
+                outcome["error"] = exc
+
+        worker = threading.Thread(target=call, daemon=True, name="gemini-request")
+        worker.start()
+        while worker.is_alive():
+            worker.join(0.25)
+            if cancel.cancelled:
+                self.abort()
+                raise PipelineCancelled(cancel.reason)
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["response"]
+
+    def abort(self) -> None:
+        """Chiude le connessioni del client: le richieste in corso falliscono subito.
+
+        Il servizio usato per una generazione non è condiviso con altre sessioni.
+        """
+        try:
+            self.client.close()
+        except Exception:
+            pass
 
     _sleep = staticmethod(time.sleep)
 
