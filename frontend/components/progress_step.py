@@ -6,8 +6,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from frontend.actions import is_generating, on_generate_clicked, on_stop_clicked, start_generation
-from frontend.config import PIPELINE_STAGES
+from frontend.actions import is_generating, on_retry_clicked, on_stop_clicked, start_generation
 from frontend.state import (
     STAGE_CANCELLED,
     STAGE_DONE,
@@ -15,6 +14,7 @@ from frontend.state import (
     STAGE_PENDING,
     STAGE_RUNNING,
     AppState,
+    visible_stages,
 )
 from frontend.ui import card, escape_markdown, labeled_value, step_title
 from services.processing_report import CATEGORIES, NO_ISSUES_TEXT, group_by_category
@@ -45,14 +45,28 @@ STAGE_OUTPUTS: dict[str, tuple[str, str, str | None]] = {
 }
 
 
-def _stage_card(number: int, label: str, description: str, status: str, detail: str) -> str:
+def _usage_text(usage: dict[str, int] | None) -> str:
+    """«tokens: input 3,636 · output 1,157 · reasoning 2,522 · 2 requests» ("" without requests)."""
+    if not usage or not usage.get("requests"):
+        return ""
+    requests = usage["requests"]
+    return (
+        f"tokens: input {usage['input']:,} · output {usage['output']:,} · "
+        f"reasoning {usage['reasoning']:,} · {requests} request{'s' if requests != 1 else ''}"
+    )
+
+
+def _stage_card(
+    number: int, label: str, description: str, status: str, detail: str, usage: str = ""
+) -> str:
     status_label, glyph = _STATUS_DISPLAY[status]
     detail_html = f'<div class="tl-stage-detail">{html.escape(detail)}</div>' if detail else ""
+    usage_html = f'<div class="tl-stage-usage">{html.escape(usage)}</div>' if usage else ""
     return (
         f'<div class="tl-stage {status}">'
         f'<div class="tl-stage-dot">{glyph or number}</div>'
         f'<div class="tl-stage-body"><div class="tl-stage-title">{html.escape(label)}</div>'
-        f'<div class="tl-stage-desc">{html.escape(description)}</div>{detail_html}</div>'
+        f'<div class="tl-stage-desc">{html.escape(description)}</div>{detail_html}{usage_html}</div>'
         f'<div class="tl-stage-pill">{status_label}</div></div>'
     )
 
@@ -60,7 +74,7 @@ def _stage_card(number: int, label: str, description: str, status: str, detail: 
 def _pipeline_bar(state: AppState) -> str:
     """Step bar of the pipeline: one point per stage, the current one slightly enlarged."""
     items = []
-    for number, (key, label, _) in enumerate(PIPELINE_STAGES, start=1):
+    for number, (key, label, _) in enumerate(visible_stages(state), start=1):
         status = state.stage_status[key]
         glyph = _STATUS_DISPLAY[status][1] or number
         current = ' aria-current="step"' if status == STAGE_RUNNING else ""
@@ -74,13 +88,30 @@ def _pipeline_bar(state: AppState) -> str:
     )
 
 
+def _total_usage(state: AppState) -> dict[str, int]:
+    total = {"input": 0, "output": 0, "reasoning": 0, "requests": 0}
+    for usage in state.stage_usage.values():
+        for field_name in total:
+            total[field_name] += usage.get(field_name, 0)
+    return total
+
+
+def _active_statuses(state: AppState) -> list[str]:
+    return [state.stage_status[key] for key, _, _ in visible_stages(state)]
+
+
 def _render_stage_list(state: AppState) -> None:
     """One card per stage, with its result (collapsible) as soon as it exists."""
-    for number, (key, label, description) in enumerate(PIPELINE_STAGES, start=1):
+    for number, (key, label, description) in enumerate(visible_stages(state), start=1):
         with st.container(key=f"stage-{key}"):
             st.html(
                 _stage_card(
-                    number, label, description, state.stage_status[key], state.stage_detail.get(key, "")
+                    number,
+                    label,
+                    description,
+                    state.stage_status[key],
+                    state.stage_detail.get(key, ""),
+                    _usage_text(state.stage_usage.get(key)),
                 )
             )
             if key in STAGE_OUTPUTS:
@@ -93,11 +124,18 @@ def _render_stage_list(state: AppState) -> None:
 
 def _render_board(state: AppState) -> None:
     """Step bar, progress line with the Stop button, and the list of stages."""
+    if state.retry_note:
+        st.info(state.retry_note, icon=":material/replay:")
     st.html(_pipeline_bar(state))
-    total = len(PIPELINE_STAGES)
-    done = sum(s == STAGE_DONE for s in state.stage_status.values())
+    stages = visible_stages(state)
+    done = sum(state.stage_status[key] == STAGE_DONE for key, _, _ in stages)
+    totals = _total_usage(state)
     with st.container(horizontal=True, vertical_alignment="center"):
-        st.caption(f"{done} of {total} stages completed")
+        st.caption(
+            f"{done} of {len(stages)} stages completed"
+            + (f" · total tokens: input {totals['input']:,} · output {totals['output']:,} "
+               f"· reasoning {totals['reasoning']:,}" if totals["requests"] else "")
+        )
         st.space("stretch")
         if is_generating(state):
             stopping = state.runner.token.cancelled
@@ -143,16 +181,22 @@ def render_progress_step(state: AppState) -> None:
     for warning in state.warnings:
         st.warning(warning, icon=":material/warning:")
 
-    statuses = state.stage_status.values()
+    statuses = _active_statuses(state)
     if any(s == STAGE_ERROR for s in statuses):
-        _render_retry("Fix the issue above, then try again (Back lets you change the input).")
+        _render_retry(
+            "Fix the issue above, then retry: the stages already completed are reused "
+            "(Back lets you change the input)."
+        )
     elif any(s == STAGE_CANCELLED for s in statuses):
         st.warning(
             "Generation stopped: no further request is sent and the one in progress was closed. "
             "Requests already completed are still billed.",
             icon=":material/stop_circle:",
         )
-        _render_retry("Start again from the beginning, or go Back to change the input.")
+        _render_retry(
+            "Retry resumes from where it stopped and reuses the stages already completed, "
+            "or go Back to change the input."
+        )
     elif all(s == STAGE_DONE for s in statuses):
         _render_completion(state)
     _render_test_count_summary(state)
@@ -186,7 +230,7 @@ def _render_report_item(item: dict) -> None:
 
 def _render_report(state: AppState) -> None:
     """Report: issues found while processing the documents, grouped by type."""
-    finished = all(s == STAGE_DONE for s in state.stage_status.values())
+    finished = all(s == STAGE_DONE for s in _active_statuses(state))
     if not state.report_items and not finished:
         return
     with card("report"):
@@ -288,7 +332,7 @@ def _render_retry(caption: str) -> None:
         icon=":material/refresh:",
         key="btn_retry",
         type="primary",
-        on_click=on_generate_clicked,
+        on_click=on_retry_clicked,
     )
 
 

@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
+
+from services.llm_types import TruncatedResponseError
 
 STOP_MESSAGE = "Stopped by the user"
 BROWSER_CLOSED_MESSAGE = "Stopped: the browser page was closed or lost"
@@ -67,12 +70,27 @@ class CancelToken:
 
 
 class CancellableLlm:
-    """Client JSON che passa il segnale di stop a ogni richiesta (vedi ``GeminiService``)."""
+    """Client JSON che passa il segnale di stop a ogni richiesta (vedi ``GeminiService``).
 
-    def __init__(self, llm: Any, token: CancelToken) -> None:
+    ``on_result`` riceve il risultato di ogni richiesta, comprese quelle troncate (che i
+    token li hanno consumati): serve a contare i token usati da ogni fase.
+    """
+
+    def __init__(
+        self, llm: Any, token: CancelToken, on_result: Callable[[Any], None] | None = None
+    ) -> None:
         self.llm = llm
         self.token = token
+        self.on_result = on_result
 
     def generate_json(self, prompt: str, **kwargs: Any) -> Any:
         self.token.raise_if_cancelled()
-        return self.llm.generate_json(prompt, cancel=self.token, **kwargs)
+        try:
+            result = self.llm.generate_json(prompt, cancel=self.token, **kwargs)
+        except TruncatedResponseError as exc:
+            if self.on_result:
+                self.on_result(exc.result)
+            raise
+        if self.on_result:
+            self.on_result(result)
+        return result

@@ -14,6 +14,7 @@ from frontend.documents import (
 )
 from frontend.state import AppState
 from frontend.ui import card, step_title
+from services.document_inspection import DocumentInspection, inspect_document
 
 _FILE_ICONS = {
     ".md": ":material/description:",
@@ -86,6 +87,7 @@ def _store_uploads(state: AppState, group: DocumentGroup) -> None:
     uploaded = group.uploaded(state)
     for f in files:
         uploaded[f.name] = f.getvalue()
+        state.inspections.pop(f.name, None)  # a new file with the same name: check it again
     # Reset the widget; the files now live in the state and in the selected list.
     setattr(state, group.nonce_attr, getattr(state, group.nonce_attr) + 1)
 
@@ -114,6 +116,17 @@ def _render_input_box(state: AppState, group: DocumentGroup) -> None:
 def _remove(state: AppState, group: DocumentGroup, ref: DocumentRef) -> None:
     """Callback of the Remove button: drop an uploaded document."""
     group.uploaded(state).pop(ref.name, None)
+    if group is USER_STORIES:
+        state.inspections.pop(ref.name, None)
+
+
+def _inspection(state: AppState, group: DocumentGroup, doc: DocumentRef) -> DocumentInspection | None:
+    """Local check of a requirements document (computed once, right after the upload)."""
+    if group is not USER_STORIES:
+        return None
+    if doc.name not in state.inspections:
+        state.inspections[doc.name] = inspect_document(doc.name, group.uploaded(state)[doc.name])
+    return state.inspections[doc.name]
 
 
 def _render_selected_rows(state: AppState, group: DocumentGroup, docs: list[DocumentRef]) -> None:
@@ -121,6 +134,14 @@ def _render_selected_rows(state: AppState, group: DocumentGroup, docs: list[Docu
         with st.container(key=f"docrow-{_prefix(group)}selected-{index}"):
             name_col, info_col, btn_col = st.columns([6, 3, 1.6], vertical_alignment="center")
             name_col.write(f"{_icon(doc.name)} {doc.name}")
+            inspection = _inspection(state, group, doc)
+            if inspection is not None:
+                if inspection.summary:
+                    name_col.caption(inspection.summary)
+                if inspection.error:
+                    name_col.caption(f":red[:material/error:] {inspection.error} It will be left out.")
+                for warning in inspection.warnings:
+                    name_col.caption(f":orange[:material/warning:] {warning}")
             with info_col, st.container(horizontal=True, vertical_alignment="center"):
                 group_badge(group)
                 st.caption(format_size(doc.size_bytes))

@@ -31,13 +31,13 @@ TEST_INSTRUCTIONS_PLACEHOLDER = (
 
 # Backend pipeline stages shown in the progress screen: (key, label, description)
 PIPELINE_STAGES: tuple[tuple[str, str, str], ...] = (
-    ("inputs", "Prepare inputs", "Documents (PDFs transcribed by Gemini) and user data"),
+    ("inputs", "Prepare inputs", "Documents (PDFs and images read by Gemini) and user data"),
     ("prompt1", "Write prompt 1", "Requirements extraction prompt"),
-    ("requirements", "Generate requirements", "Requirements JSON"),
+    ("requirements", "Generate requirements", "One request per document, in parallel"),
     (
         "consolidate",
         "Consolidate requirements",
-        "Merge similar requirements of different documents (only with PDF/Word/Excel)",
+        "Merge similar requirements of different documents (two or more documents)",
     ),
     ("ui", "Analyze UI designs", "Figma screens → UI spec JSON"),
     ("prompt2", "Plan test cases", "Split by user story"),

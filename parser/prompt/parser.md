@@ -199,108 +199,7 @@ l'operazione
 
 Gli apostrofi grammaticali NON devono essere rimossi.
 
-==================================================
-FORMATO OUTPUT OBBLIGATORIO
-==================================================
-
-L'output deve essere ESCLUSIVAMENTE un singolo oggetto JSON valido conforme alla sintassi JSON standard RFC 8259.
-
-L'output verrà passato direttamente a un parser JSON Python tramite:
-
-json.loads(response)
-
-Pertanto la risposta deve essere immediatamente parsabile senza alcuna pulizia, modifica, estrazione o trasformazione preventiva.
-
-NON restituire:
-- Markdown;
-- blocchi di codice;
-- commenti;
-- spiegazioni;
-- testo introduttivo;
-- testo dopo il JSON;
-- prefissi;
-- suffissi;
-- note;
-- placeholder non validi;
-- trailing comma.
-
-Il primo carattere della risposta deve essere:
-{
-
-L'ultimo carattere della risposta deve essere:
-}
-
-==================================================
-REGOLE DI SERIALIZZAZIONE JSON
-==================================================
-
-IMPORTANTE:
-La rimozione delle virgolette dai nomi di CTA, pulsanti, pagine, card e altri elementi funzionali riguarda esclusivamente IL CONTENUTO delle stringhe.
-
-Le virgolette richieste dalla sintassi JSON devono invece essere sempre mantenute.
-
-Esempio corretto:
-
-{
-  "description": "L'utente seleziona la CTA Gestisci abbonamento"
-}
-
-In questo esempio:
-- le virgolette che delimitano la chiave description sono obbligatorie;
-- le virgolette che delimitano il valore sono obbligatorie;
-- Gestisci abbonamento NON deve invece avere virgolette proprie.
-
-Applica obbligatoriamente le seguenti regole:
-
-1. Tutte le chiavi JSON devono essere racchiuse tra doppi apici ASCII.
-
-2. Tutti i valori di tipo stringa devono essere racchiusi tra doppi apici ASCII.
-
-3. Non utilizzare apici singoli come delimitatori delle stringhe JSON.
-
-ERRATO:
-{'title': 'Titolo'}
-
-CORRETTO:
-{"title": "Titolo"}
-
-4. Evita di introdurre doppi apici nel contenuto testuale quando questi vengono utilizzati esclusivamente per delimitare nomi di CTA, pulsanti, pagine, azioni, card, label o altri elementi UI.
-
-5. Se un doppio apice fa realmente parte dell'informazione originale e non può essere eliminato senza alterarne il significato, deve essere sottoposto a escape secondo la sintassi JSON.
-
-6. Ogni backslash letterale presente nel contenuto deve essere correttamente sottoposto a escape.
-
-7. Non inserire caratteri di controllo non escapati.
-
-8. Eventuali newline interne a una stringa devono essere rappresentate correttamente come \n.
-
-9. I valori null devono essere rappresentati esclusivamente come:
-null
-
-10. Non utilizzare:
-None
-"None"
-"null"
-NULL
-
-11. Gli array vuoti devono essere rappresentati come:
-[]
-
-12. I booleani JSON devono essere:
-true
-false
-
-13. Non utilizzare:
-True
-False
-
-14. Non inserire trailing comma.
-
-15. Non inserire commenti nel JSON.
-
-16. Tutte le parentesi graffe e quadre devono essere correttamente bilanciate.
-
-17. Non inserire valori undefined, NaN o Infinity.
+Nota sul formato: la risposta (JSON valido, senza Markdown né testo aggiuntivo) è imposta dallo schema: le virgolette che delimitano le stringhe JSON sono sempre mantenute; la rimozione delle virgolette decorative riguarda solo il CONTENUTO delle stringhe.
 
 ==================================================
 STRUTTURA JSON OBBLIGATORIA
@@ -351,57 +250,16 @@ VINCOLI SULLA STRUTTURA
 - L'output deve poter essere letto direttamente tramite json.loads(response).
 
 ==================================================
-VINCOLO CRITICO SULLA RISPOSTA
-==================================================
-
-La risposta deve contenere ESCLUSIVAMENTE il contenuto JSON.
-
-NON utilizzare Markdown.
-
-NON racchiudere il JSON in un code fence.
-
-NON scrivere ```json prima del JSON.
-
-NON scrivere ``` dopo il JSON.
-
-NON utilizzare backtick (`) prima o dopo il JSON.
-
-NON aggiungere la parola JSON prima dell'oggetto.
-
-NON aggiungere alcun carattere prima della prima parentesi graffa.
-
-NON aggiungere alcun carattere dopo l'ultima parentesi graffa.
-
-Il primo carattere dell'intera risposta DEVE essere:
-{
-
-L'ultimo carattere dell'intera risposta DEVE essere:
-}
-
-==================================================
 VALIDAZIONE FINALE OBBLIGATORIA
 ==================================================
 
 Prima di restituire la risposta verifica internamente che:
 
-1. Il risultato sia JSON sintatticamente valido.
-2. Il risultato sia direttamente elaborabile tramite json.loads(response).
-3. Tutte le stringhe JSON siano correttamente delimitate.
-4. Non siano presenti trailing comma.
-5. Le parentesi graffe siano bilanciate.
-6. Le parentesi quadre siano bilanciate.
-7. Non siano presenti commenti.
-8. Non sia presente Markdown.
-9. Non sia presente HTML.
-10. Non sia presente testo prima del JSON.
-11. Non sia presente testo dopo il JSON.
-12. Tutte le proprietà obbligatorie siano presenti.
-13. Non siano presenti proprietà aggiuntive.
-14. I nomi di CTA, pulsanti, bottoni, card, pagine, schermate, label, azioni e altri elementi UI non siano racchiusi tra virgolette o apici decorativi.
-15. Gli apostrofi grammaticali italiani siano preservati.
-16. Gli identificativi e i valori tecnici siano preservati senza alterarne il significato.
-17. In ogni requisito iniziativa_id, epic_id e user_requirement_id siano identici ai valori della sezione DATI FORNITI DALL'UTENTE (null compreso).
+1. Tutte le proprietà obbligatorie siano presenti.
+2. Non siano presenti proprietà aggiuntive.
+3. I nomi di CTA, pulsanti, bottoni, card, pagine, schermate, label, azioni e altri elementi UI non siano racchiusi tra virgolette o apici decorativi.
+4. Gli apostrofi grammaticali italiani siano preservati.
+5. Gli identificativi e i valori tecnici siano preservati senza alterarne il significato.
+6. In ogni requisito iniziativa_id, epic_id e user_requirement_id siano identici ai valori della sezione DATI FORNITI DALL'UTENTE (null compreso).
 
-Se una qualsiasi condizione non è rispettata, correggi internamente l'output prima di restituirlo.
-
-RESTITUISCI ESCLUSIVAMENTE IL JSON FINALE VALIDATO.
+Se una condizione non è rispettata, correggi internamente l'output prima di restituirlo.

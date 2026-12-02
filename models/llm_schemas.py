@@ -9,6 +9,7 @@ partire dal requisito (vedi ``services.test_case_generation``).
 from __future__ import annotations
 
 from enum import Enum
+from typing import Optional
 
 from pydantic import BaseModel
 
@@ -102,3 +103,46 @@ class ReportEntry(BaseModel):
 class ConsolidationResponse(BaseModel):
     merges: list[MergeGroup]
     report: list[ReportEntry]
+
+
+# ------------------------------------------------ descrizione delle immagini
+
+
+class ImageDescription(BaseModel):
+    id: int  # numero dell'immagine nella richiesta ("IMMAGINE 3" -> 3)
+    description: str  # "" se l'immagine è solo decorativa
+
+
+class ImageDescriptionsResponse(BaseModel):
+    images: list[ImageDescription]
+
+
+# --------------------------------------------------- estrazione dei requisiti
+
+
+class SourceFileEntry(BaseModel):
+    file_name: str
+
+
+class ExtractedRequirement(BaseModel):
+    """Un requisito, con i campi esatti richiesti da parser.md (i null restano null)."""
+
+    source: str
+    source_id: str
+    iniziativa_id: Optional[str]
+    epic_id: Optional[str]
+    user_requirement_id: Optional[str]
+    jira_id: Optional[str]
+    confluence_id: Optional[str]
+    title: str
+    description: str
+    acceptance_criteria: list[str]
+    business_rules: list[str]
+    systems: list[str]
+    platforms: list[str]
+    source_reference: Optional[str]
+
+
+class RequirementsResponse(BaseModel):
+    source_files: list[SourceFileEntry]
+    requirements: list[ExtractedRequirement]

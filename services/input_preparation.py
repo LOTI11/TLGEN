@@ -6,15 +6,15 @@ sui documenti selezionati invece che su una cartella fissa).
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 
-from docx import Document
-from openpyxl import load_workbook
 from pypdf import PdfReader
 
 from dev.ReqCollector import MarkdownReader
+from services.office_reading import read_docx_content, read_xlsx_content
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,14 +40,7 @@ def _decode_text(content: bytes) -> str:
 
 
 def _read_docx(content: bytes) -> str:
-    document = Document(BytesIO(content))
-    parts = [p.text for p in document.paragraphs if p.text.strip()]
-    for table in document.tables:
-        for row in table.rows:
-            cells = [cell.text.strip() for cell in row.cells]
-            if any(cells):
-                parts.append(" | ".join(cells))
-    return "\n".join(parts)
+    return read_docx_content(content).plain_text
 
 
 def _read_pdf(content: bytes) -> str:
@@ -56,21 +49,7 @@ def _read_pdf(content: bytes) -> str:
 
 
 def _read_xlsx(content: bytes) -> str:
-    """Ogni foglio con dati diventa un blocco di righe con le celle separate da ' | '."""
-    workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
-    try:
-        parts: list[str] = []
-        for sheet in workbook.worksheets:
-            rows = []
-            for row in sheet.iter_rows(values_only=True):
-                cells = ["" if value is None else str(value).strip() for value in row]
-                if any(cells):
-                    rows.append(" | ".join(cells))
-            if rows:
-                parts.append(f"## Foglio: {sheet.title}\n" + "\n".join(rows))
-        return "\n\n".join(parts)
-    finally:
-        workbook.close()
+    return read_xlsx_content(content).plain_text
 
 
 _READERS: dict[str, Callable[[bytes], str]] = {
@@ -140,33 +119,55 @@ def read_documents_tolerant(
     documents: Sequence[SourceDocument],
     on_progress: ProgressCallback | None = None,
     readers: Mapping[str, Callable[[SourceDocument], str]] | None = None,
+    max_workers: int = 1,
 ) -> tuple[list[str], list[tuple[str, str]]]:
     """Come ``read_documents``, ma un PDF/Word/Excel illeggibile viene escluso, non blocca.
 
-    Restituisce i testi leggibili e l'elenco (nome, errore) dei documenti esclusi, da
-    segnalare nel Report. ``readers`` sostituisce ``extract_text`` per le estensioni indicate
-    (es. ``{".pdf": ...}``) e deve sollevare DocumentReadError se non riesce. Un ``.md`` illeggibile continua a sollevare DocumentReadError
-    (comportamento invariato); lo stesso se non resta alcun documento leggibile.
+    Restituisce i testi leggibili (nell'ordine dei documenti) e l'elenco (nome, errore) dei
+    documenti esclusi, da segnalare nel Report. ``readers`` sostituisce ``extract_text``
+    per le estensioni indicate (es. ``{".pdf": ...}``) e deve sollevare DocumentReadError se
+    non riesce. Un ``.md`` illeggibile continua a sollevare DocumentReadError (comportamento
+    invariato); lo stesso se non resta alcun documento leggibile.
+
+    Con ``max_workers`` > 1 i documenti si leggono in parallelo (utile per i PDF e le
+    immagini, che richiedono una chiamata a Gemini ciascuno). Uno stop (``BaseException``)
+    ferma i documenti non ancora avviati e viene rilanciato.
     """
     if not documents:
         raise DocumentReadError("Nessun documento selezionato.")
 
-    contents: list[str] = []
-    errors: list[str] = []
-    skipped: list[tuple[str, str]] = []
-    for index, document in enumerate(documents, start=1):
+    def read_one(index: int, document: SourceDocument) -> tuple[str | None, str | None]:
         if on_progress:
             on_progress(index, len(documents), document.name)
         suffix = Path(document.name).suffix.lower()
         try:
-            text = (readers or {}).get(suffix, extract_text)(document)
+            return (readers or {}).get(suffix, extract_text)(document), None
         except DocumentReadError as exc:
-            if Path(document.name).suffix.lower() == ".md":
-                errors.append(str(exc))
-            else:
-                skipped.append((document.name, str(exc)))
+            return None, str(exc)
+
+    indexed = list(enumerate(documents, start=1))
+    if max_workers > 1 and len(documents) > 1:
+        pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="tlgen-read")
+        try:
+            futures = [pool.submit(read_one, i, d) for i, d in indexed]
+            results = [future.result() for future in futures]
+        except BaseException:
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
+        pool.shutdown()
+    else:
+        results = [read_one(i, d) for i, d in indexed]
+
+    contents: list[str] = []
+    errors: list[str] = []
+    skipped: list[tuple[str, str]] = []
+    for document, (text, error) in zip(documents, results):
+        if error is None:
+            contents.append(MarkdownReader.format_document(document.name, text or ""))
+        elif Path(document.name).suffix.lower() == ".md":
+            errors.append(error)
         else:
-            contents.append(MarkdownReader.format_document(document.name, text))
+            skipped.append((document.name, error))
 
     errors.extend(message for _, message in skipped if not contents)
     if errors:

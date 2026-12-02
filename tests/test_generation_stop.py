@@ -185,7 +185,9 @@ def test_pipeline_runs_in_a_background_thread_and_completes(monkeypatch):
     assert not state.generation_pending
     run.thread.join(5)
     assert not run.running and not actions.is_generating(state)
-    assert all(s == STAGE_DONE for s in state.stage_status.values())
+    # only the stages that apply run: no consolidation, UI or Boost without documents/designs/Boost
+    assert state.active_stages and "boost" not in state.active_stages
+    assert all(state.stage_status[key] == STAGE_DONE for key in state.active_stages)
 
 
 def test_stop_ends_the_run_and_marks_the_stage_that_was_running(monkeypatch):

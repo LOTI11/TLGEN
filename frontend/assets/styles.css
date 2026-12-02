@@ -110,6 +110,7 @@
 .tl-stage-title { font-weight: 600; }
 .tl-stage-desc, .tl-stage-detail { font-size: .85rem; color: var(--tl-subtle); }
 .tl-stage-detail { margin-top: .15rem; color: #374151; white-space: pre-line; }
+.tl-stage-usage { margin-top: .15rem; font-size: .75rem; color: var(--tl-subtle); font-variant-numeric: tabular-nums; }
 .tl-stage-pill {
   font-size: .75rem; font-weight: 600; padding: .2rem .65rem; border-radius: 999px;
   background: #F3F4F6; color: var(--tl-muted); white-space: nowrap;

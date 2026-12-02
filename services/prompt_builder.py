@@ -26,6 +26,7 @@ FINAL_PROMPT_DIR = PROJECT_ROOT / "parser" / "finalPrompt"
 REQUIREMENTS_PROMPT_TEMPLATE = PROMPT_DIR / "parser.md"
 REQUIREMENTS_PROMPT_FINAL = FINAL_PROMPT_DIR / "finalParser.md"
 PDF_TRANSCRIPTION_PROMPT_TEMPLATE = PROMPT_DIR / "pdfTranscription.md"
+IMAGE_DESCRIPTION_PROMPT_TEMPLATE = PROMPT_DIR / "imageDescription.md"
 CONSOLIDATION_PROMPT_TEMPLATE =PROMPT_DIR / "consolidation.md"
 CONSOLIDATION_PROMPT_FINAL = FINAL_PROMPT_DIR / "finalConsolidation.md"
 UI_PROMPT_TEMPLATE = PROMPT_DIR / "uiParser.md"
@@ -202,6 +203,11 @@ def build_requirements_prompt(
 def build_pdf_transcription_prompt(template_file: Path = PDF_TRANSCRIPTION_PROMPT_TEMPLATE) -> str:
     """Prompt di trascrizione di un PDF: solo il template (il PDF viene allegato)."""
     return _render(template_file, "Template del prompt di trascrizione PDF")
+
+
+def build_image_description_prompt(template_file: Path = IMAGE_DESCRIPTION_PROMPT_TEMPLATE) -> str:
+    """Prompt di descrizione delle immagini di un documento (le immagini vengono allegate)."""
+    return _render(template_file, "Template del prompt di descrizione immagini")
 
 
 def build_consolidation_prompt(

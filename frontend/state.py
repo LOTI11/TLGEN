@@ -30,6 +30,8 @@ class AppState:
     # UI designs (PNG/PDF exported from Figma): optional, same structure as above.
     uploaded_ui: dict[str, bytes] = field(default_factory=dict)
     ui_uploader_nonce: int = 0
+    # Check of each requirements document right after the upload (services.document_inspection).
+    inspections: dict[str, Any] = field(default_factory=dict)
     initiative: dict[str, str] = field(
         default_factory=lambda: {
             "name": "",
@@ -50,6 +52,15 @@ class AppState:
     generation_pending: bool = False
     # Background run of the pipeline (frontend.actions.PipelineRun); None when idle.
     runner: Any = None
+    # Stages that apply to this run (e.g. no Test Boost when it is off); () = all of them.
+    active_stages: tuple[str, ...] = ()
+    # Tokens used by each stage: key -> {input, output, reasoning, requests}.
+    stage_usage: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Results of the finished stages, kept to resume a Retry without paying them again.
+    stage_snapshots: dict[str, dict[str, Any]] = field(default_factory=dict)
+    resume: bool = False  # the pending run is a Retry that may reuse the snapshots
+    retry_note: str = ""  # "Retry at <date time> · resuming from: <stage>"
+    stopped_at: str = ""  # key of the stage that failed or was stopped
     # Output of stage 1 (Prepare inputs): input text for Prompt 1, also per document.
     requirements_text: str = ""
     source_texts: list[str] = field(default_factory=list)
@@ -95,8 +106,23 @@ def set_stage_status(
     state.stage_detail[stage_key] = detail
 
 
-def reset_pipeline() -> None:
-    state = get_state()
+def visible_stages(state: AppState) -> tuple[tuple[str, str, str], ...]:
+    """The pipeline stages that apply to the current run (all of them before it starts)."""
+    if not state.active_stages:
+        return PIPELINE_STAGES
+    return tuple(stage for stage in PIPELINE_STAGES if stage[0] in state.active_stages)
+
+
+def reset_pipeline(keep_snapshots: bool = False, state: AppState | None = None) -> None:
+    """Clear the results of the last run; ``keep_snapshots`` keeps them for a Retry to reuse."""
+    state = state or get_state()
+    if not keep_snapshots:
+        state.stage_snapshots = {}
+        state.stopped_at = ""
+    state.active_stages = ()
+    state.stage_usage = {}
+    state.retry_note = ""
+    state.resume = False
     state.stage_status = _initial_stage_status()
     state.stage_detail = {}
     state.runner = None

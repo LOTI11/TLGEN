@@ -7,12 +7,14 @@ Word ed Excel non passano di qui: restano letti dal codice (``input_preparation`
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Sequence
 from io import BytesIO
 
 from pydantic import BaseModel
 from pypdf import PdfReader, PdfWriter
 
+from services import doc_cache
 from services.input_preparation import DocumentReadError, SourceDocument, extract_text
 from services.json_generation import request_json, split_on_truncation
 from services.llm_types import JsonLlmClient, StatusCallback
@@ -20,6 +22,7 @@ from services.prompt_builder import build_pdf_transcription_prompt
 
 PDF_MIME_TYPE = "application/pdf"
 TRANSCRIPTION_THINKING_BUDGET = 1024
+_CACHE_NAMESPACE = "pdf"
 
 
 class PdfTranscription(BaseModel):
@@ -88,19 +91,33 @@ def make_pdf_reader(
 ) -> Callable[[SourceDocument], str]:
     """Lettore dei PDF per ``read_documents_tolerant``: Gemini, con ripiego sul testo del PDF.
 
-    Se Gemini non riesce (errore, risposta troncata o vuota) il PDF viene letto con
-    l'estrazione standard e ``on_fallback(nome, motivo)`` lo segnala. ``llm_factory`` è
-    chiamata una sola volta, solo se c'è almeno un PDF.
+    Una trascrizione già fatta dello stesso PDF (stesso file, prompt e modello) si riusa dalla
+    cache senza chiamare Gemini. Se Gemini non riesce (errore, risposta troncata o vuota) il
+    PDF viene letto con l'estrazione standard e ``on_fallback(nome, motivo)`` lo segnala.
+    ``llm_factory`` è chiamata una sola volta, solo se serve; il lettore può essere usato da
+    più thread insieme.
     """
     client: list[JsonLlmClient] = []
+    lock = threading.Lock()
 
     def read(document: SourceDocument) -> str:
+        key = doc_cache.make_key(
+            document.content, build_pdf_transcription_prompt(), doc_cache.model_name()
+        )
+        cached = doc_cache.get(_CACHE_NAMESPACE, key)
+        if cached:
+            if on_status:
+                on_status(f"Transcription of {document.name} reused from the cache")
+            return cached
         try:
-            if not client:
-                client.append(llm_factory())
+            with lock:
+                if not client:
+                    client.append(llm_factory())
             if on_status:
                 on_status(f"Transcribing {document.name} with Gemini…")
-            return transcribe_pdf(document, client[0], on_status)
+            text = transcribe_pdf(document, client[0], on_status)
+            doc_cache.put(_CACHE_NAMESPACE, key, text)
+            return text
         except Exception as exc:
             if on_fallback:
                 on_fallback(document.name, f"{type(exc).__name__}: {exc}")
