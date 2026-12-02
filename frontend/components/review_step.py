@@ -22,10 +22,15 @@ def render_review_step(state: AppState) -> None:
 
     with card("review-test-data"):
         st.markdown("#### Test Data")
-        count_col, mode_col, boost_col = st.columns(3)
+        count_col, mode_col, titles_col, boost_col = st.columns(4)
         labeled_value(count_col, "Numero di test necessari", str(state.test_count))
         labeled_value(mode_col, "Come usare il numero", state.test_count_mode.capitalize())
-        labeled_value(boost_col, "Test Boost", "Attivo" if state.test_boost else "Disattivo")
+        labeled_value(titles_col, "Solo titoli (senza step)", "Attivo" if state.titles_only else "Disattivo")
+        labeled_value(
+            boost_col,
+            "Test Boost",
+            "Attivo" if state.test_boost and not state.titles_only else "Disattivo",
+        )
 
     if state.test_instructions.strip():
         with card("review-test-instructions"):

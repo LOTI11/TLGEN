@@ -333,8 +333,11 @@ class TestListGenerator:
         raw_dir: Path | None = TEST_CASES_RAW_DIR,
         partial_file: Path | None = TEST_CASES_PARTIAL_FILE,
         instructions: str = "",
+        titles_only: bool = False,
     ) -> None:
         self.instructions = instructions
+        # Solo l'elenco dei casi (fase A): niente step, niente descrizione, niente fase B.
+        self.titles_only = titles_only
         self.llm = llm
         self.initiative = initiative
         self.on_status = on_status
@@ -493,7 +496,8 @@ class TestListGenerator:
     def _test_case(self, story: UserStory, case: _Case) -> dict[str, Any]:
         requirement = story.requirements[case.requirement_index]
         detail = case.detail
-        assert detail is not None
+        if detail is None and not self.titles_only:
+            raise JsonGenerationError(f"caso senza dettaglio: {case.outline.test_case_title}")
         test_case = TestCase(
             initiative_id=str(requirement.get("iniziativa_id") or ""),
             application_module=None,
@@ -507,7 +511,7 @@ class TestListGenerator:
             scenario_test_case=case.outline.scenario_test_case,
             test_case_title=case.outline.test_case_title,
             test_case_macro_funzionalita=requirement.get("title"),
-            description_notes=detail.description_notes.strip() or None,
+            description_notes=(detail.description_notes.strip() or None) if detail else None,
             test_type=case.outline.test_type.value,
             level="",
             estimated_duration=ESTIMATED_DURATION,
@@ -519,7 +523,9 @@ class TestListGenerator:
                     "actions_and_data": step.actions_and_data.strip(),
                     "expected_result": step.expected_result.strip(),
                 }
-                for number, step in enumerate(detail.steps, start=1)  # numerazione sempre 1..n
+                for number, step in enumerate(
+                    detail.steps if detail else [], start=1  # numerazione sempre 1..n
+                )
             ],
         )
         data = test_case.model_dump(mode="json")
@@ -555,6 +561,9 @@ class TestListGenerator:
             return []
 
         cases = [_Case(f"C{n}", index, item) for n, (index, item) in enumerate(outline, start=1)]
+        if self.titles_only:
+            known_titles += [c.outline.test_case_title for c in cases]
+            return [self._test_case(story, case) for case in cases]
         for start in range(0, len(cases), DETAIL_BATCH_SIZE):
             batch = cases[start : start + DETAIL_BATCH_SIZE]
             self._status(
@@ -614,12 +623,15 @@ def generate_test_list(
     on_status: StatusCallback | None = None,
     json_file: Path = TEST_CASES_JSON_FILE,
     instructions: str = "",
+    titles_only: bool = False,
     **paths: Any,
 ) -> GenerationReport:
-    """Pianifica per user story e genera la test list completa."""
+    """Pianifica per user story e genera la test list completa (o i soli titoli dei casi)."""
     stories = plan_user_stories(requirements_data, ui_spec)
     if not stories:
         raise JsonGenerationError("Il JSON dei requisiti non contiene requisiti.")
     allocate_targets(stories, target_count, count_mode)
-    generator = TestListGenerator(llm, initiative, on_status, instructions=instructions, **paths)
+    generator = TestListGenerator(
+        llm, initiative, on_status, instructions=instructions, titles_only=titles_only, **paths
+    )
     return generator.run(stories, json_file, precise=count_mode == COUNT_MODE_PRECISE and bool(target_count))

@@ -488,3 +488,44 @@ def test_truncated_requirements_are_split_by_documents(tmp_path):
 def test_module_constants_keep_answers_far_from_the_limit():
     # 5 cases x 25 steps x ~110 tokens + reasoning budget must stay under 65,535 tokens.
     assert generation.DETAIL_BATCH_SIZE * 25 * 110 + generation.DETAIL_THINKING_BUDGET < 65535 / 2
+
+
+# ------------------------------------------------------- solo titoli (senza step)
+
+
+def test_titles_only_stops_at_the_case_list_without_steps_or_description(tmp_path):
+    model = FakeModel(test_type="Funzionale")
+    report = generate_test_list(
+        REQUIREMENTS, None, INITIATIVE, model, None, "indicativo", titles_only=True,
+        json_file=tmp_path / "test_cases.json", prompt_dir=tmp_path / "prompts",
+        raw_dir=tmp_path / "raw", partial_file=tmp_path / "partial.json",
+    )
+    cases = report.data["test_cases"]
+    assert len(cases) == 3
+    assert model.kinds() == ["elenco", "elenco"]  # one case list per user story, no step request
+    assert report.calls == 2
+    for case in cases:
+        assert case["steps"] == [] and case["description_notes"] is None
+        assert case["test_case_title"] and case["scenario_test_case"]
+    first = cases[0]  # the traceability is still filled from the requirement
+    assert first["initiative_id"] == "111" and first["epic_id"] == "onp-222"
+    assert first["requirement_use_case"] == "ONP-1 Cambio piano" and first["id3"] == "CONF-9"
+    # what the Excel export reads is valid without steps
+    exported = load_test_cases(tmp_path / "test_cases.json")
+    assert all(isinstance(c, TestCase) and c.steps == [] for c in exported)
+
+
+def test_titles_only_keeps_the_user_instructions_in_the_case_list_prompt(tmp_path):
+    model = FakeModel()
+    generate_test_list(
+        REQUIREMENTS, None, INITIATIVE, model, None, "indicativo", titles_only=True,
+        instructions="Dai priorità ai casi negativi", json_file=tmp_path / "t.json",
+        prompt_dir=tmp_path / "p", raw_dir=tmp_path / "r", partial_file=tmp_path / "x.json",
+    )
+    assert all("Dai priorità ai casi negativi" in p for p in model.prompts)
+
+
+def test_default_run_is_unchanged_by_the_titles_only_option(tmp_path):
+    model = FakeModel()
+    report = _generate(tmp_path, model)
+    assert "step" in model.kinds() and report.data["test_cases"][0]["steps"]

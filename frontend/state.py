@@ -44,6 +44,8 @@ class AppState:
     test_count_mode: str = DEFAULT_TEST_COUNT_MODE
     # Free-text instructions on how to set up the tests (optional, Initiative & Tests screen).
     test_instructions: str = ""
+    # Only the test case titles: no steps, no description (and no Test Boost).
+    titles_only: bool = False
     # Test Boost: complete the short cases to meet the step distribution (off by default).
     test_boost: bool = False
     # Pipeline progress, to be updated by the backend integration.
@@ -108,9 +110,17 @@ def set_stage_status(
 
 def visible_stages(state: AppState) -> tuple[tuple[str, str, str], ...]:
     """The pipeline stages that apply to the current run (all of them before it starts)."""
-    if not state.active_stages:
-        return PIPELINE_STAGES
-    return tuple(stage for stage in PIPELINE_STAGES if stage[0] in state.active_stages)
+    stages = PIPELINE_STAGES
+    if state.active_stages:
+        stages = tuple(stage for stage in stages if stage[0] in state.active_stages)
+    if state.titles_only:  # the test cases stage only lists the cases
+        stages = tuple(
+            ("test_cases", "Generate test case titles", "Case list only: no steps, no description")
+            if stage[0] == "test_cases"
+            else stage
+            for stage in stages
+        )
+    return stages
 
 
 def reset_pipeline(keep_snapshots: bool = False, state: AppState | None = None) -> None:

@@ -24,6 +24,10 @@ TEST_INSTRUCTIONS_HELP = (
     "Facoltativo. Il modello lo usa per impostare i test (priorità, copertura, scenari da "
     "privilegiare). Non cambia il numero di test né le regole di generazione."
 )
+TITLES_ONLY_HELP = (
+    "Genera solo i titoli dei casi di test: niente step e niente descrizione (le note restano "
+    "vuote). Più veloce e molto più economico. Test Boost non si applica."
+)
 TEST_INSTRUCTIONS_PLACEHOLDER = (
     "Es.: dai priorità ai casi negativi; un test per ogni stato del pagamento; "
     "verifica sempre i messaggi di errore."

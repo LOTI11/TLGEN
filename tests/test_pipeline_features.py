@@ -370,3 +370,69 @@ def test_generation_screen_shows_the_retry_label_usage_and_hides_inactive_stages
     html_blocks = " ".join(str(e.value) for e in at.get("html") if hasattr(e, "value"))
     assert "tokens: input 3,636" in html_blocks
     assert "Test Boost" not in html_blocks and "Analyze UI designs" not in html_blocks
+
+
+# ----------------------------------------------------- only titles (no steps)
+
+
+def test_titles_only_removes_the_boost_and_relabels_the_test_cases_stage():
+    state = _state(docs=2, ui=True, boost=True)
+    assert "boost" in actions.active_stage_keys(state)
+    state.titles_only = True
+    assert "boost" not in actions.active_stage_keys(state)
+    state.active_stages = tuple(actions.active_stage_keys(state))
+    labels = {key: label for key, label, _ in visible_stages(state)}
+    assert labels["test_cases"] == "Generate test case titles" and "boost" not in labels
+    assert labels["requirements"] == "Generate requirements"  # the other stages are untouched
+
+
+def test_titles_only_is_part_of_the_test_cases_fingerprint():
+    state = _state()
+    before = actions._stage_fingerprints(state)
+    state.titles_only = True
+    after = actions._stage_fingerprints(state)
+    assert before["requirements"] == after["requirements"] and before["consolidate"] == after["consolidate"]
+    assert before["test_cases"] != after["test_cases"]  # a Retry must not reuse the full test cases
+
+
+# ------------------------------------------- stages known before the first paint
+
+
+def test_the_active_stages_are_set_before_the_run_thread_even_starts(monkeypatch):
+    seen = {}
+
+    def fake_thread(state, run):
+        seen["at_start"] = state.active_stages
+
+    monkeypatch.setattr(actions, "_pipeline_thread", fake_thread)
+    state = _state(docs=1)
+    state.generation_pending = True
+    actions.start_generation(state)
+    state.runner.thread.join(5)
+    assert state.active_stages == tuple(actions.active_stage_keys(state))
+    assert "boost" not in state.active_stages and "ui" not in state.active_stages
+    assert seen["at_start"] == state.active_stages  # already set when the thread begins
+
+
+def test_screen_2_has_the_titles_only_toggle_and_it_disables_the_boost():
+    at = _app()
+    state = at.session_state[STATE_KEY]
+    state.uploaded_documents["a.md"] = b"# A"
+    state.step = 1
+    at.run()
+    assert at.toggle(key="titles_only_input").value is False
+    assert not at.toggle(key="test_boost_input").disabled
+    at.toggle(key="titles_only_input").set_value(True).run()
+    assert state.titles_only is True and at.toggle(key="test_boost_input").disabled
+
+
+def test_review_shows_the_titles_only_choice():
+    at = _app()
+    state = at.session_state[STATE_KEY]
+    state.uploaded_documents["a.md"] = b"# A"
+    state.titles_only = True
+    state.step = 2
+    at.run()
+    assert not at.exception
+    values = [m.value for m in at.markdown]
+    assert any("Solo titoli" in v for v in values) or any("Solo titoli" in c.value for c in at.caption)

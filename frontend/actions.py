@@ -184,6 +184,8 @@ def start_generation(state: AppState) -> None:
     if not state.generation_pending:
         return
     state.generation_pending = False
+    # The stages that apply are known now: the first paint shows only those.
+    state.active_stages = tuple(active_stage_keys(state))
     run = PipelineRun(state)
     state.runner = run
     run.thread = threading.Thread(
@@ -202,7 +204,7 @@ def active_stage_keys(state: AppState) -> list[str]:
         keys.remove("consolidate")  # nothing to compare with a single document
     if not selected_documents(state, group=UI_DESIGNS):
         keys.remove("ui")
-    if not state.test_boost:
+    if not state.test_boost or state.titles_only:  # the Boost completes steps: none to complete
         keys.remove("boost")
     return keys
 
@@ -235,6 +237,7 @@ def _stage_fingerprints(state: AppState) -> dict[str, str]:
         "test_cases": [
             initiative.name, initiative.id, initiative.epic, initiative.requirement_id,
             str(state.test_count), state.test_count_mode, state.test_instructions,
+            str(state.titles_only),
         ],
     }
     fingerprints: dict[str, str] = {}
@@ -551,7 +554,10 @@ def _work_plan_test_cases(state: AppState) -> str:
 
 
 def _work_generate_test_cases(state: AppState, report: Callable[[str], None]) -> str:
-    """Stage 5: case list and steps for each user story, checked against the standard."""
+    """Stage 5: case list and steps for each user story, checked against the standard.
+
+    With "only titles" the stage stops at the case list: no steps and no description.
+    """
     gemini = _connect_gemini(state, report)
     started = time.monotonic()
     result = generate_test_list(
@@ -563,6 +569,7 @@ def _work_generate_test_cases(state: AppState, report: Callable[[str], None]) ->
         state.test_count_mode,
         on_status=report,
         instructions=state.test_instructions,
+        titles_only=state.titles_only,
     )
     state.test_cases_json = result.text
     if result.warnings:
@@ -580,7 +587,7 @@ def _work_generate_test_cases(state: AppState, report: Callable[[str], None]) ->
     return " · ".join(
         [
             f"{len(cases)} test cases",
-            f"{steps} steps",
+            "titles only (no steps)" if state.titles_only else f"{steps} steps",
             f"{result.stories} user stories",
             *failed,
             f"{result.calls} requests",
@@ -597,7 +604,7 @@ def _work_boost(state: AppState, report: Callable[[str], None]) -> str:
     kept in test_cases_pre_boost.json, the added steps in boost_report.json).
     """
     state.boost_report_json = ""
-    if not state.test_boost:
+    if not state.test_boost or state.titles_only:
         return "Off · skipped"
     report("Completing the cases below their step range…")
     result, _ = run_boost(

@@ -6,6 +6,7 @@ from frontend.config import (
     TEST_BOOST_HELP,
     TEST_COUNT_MODE_HELP,
     TEST_COUNT_MODES,
+    TITLES_ONLY_HELP,
     TEST_INSTRUCTIONS_HELP,
     TEST_INSTRUCTIONS_MAX_CHARS,
     TEST_INSTRUCTIONS_PLACEHOLDER,
@@ -45,10 +46,18 @@ def render_test_data_card(state: AppState) -> None:
             )
         )
         _render_mode_selector(state)
+        state.titles_only = st.toggle(
+            "Only titles (without steps)",
+            value=state.titles_only,
+            key="titles_only_input",
+            help="Only the test case titles: no steps and no description.",
+        )
+        st.caption(TITLES_ONLY_HELP)
         state.test_boost = st.toggle(
             "Test Boost",
             value=state.test_boost,
             key="test_boost_input",
+            disabled=state.titles_only,
             help="Off: the test cases are exported as the model generates them.",
         )
         st.caption(TEST_BOOST_HELP)
