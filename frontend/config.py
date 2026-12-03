@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -10,32 +9,45 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 APP_TITLE = "TLGEN"
 APP_SUBTITLE = "Your Test List ready in minutes"
 
-# Directory scanned for the "Available Documents" section.
-# Override with the TLGEN_DOCUMENTS_DIR environment variable.
-DOCUMENTS_DIR = Path(
-    os.environ.get("TLGEN_DOCUMENTS_DIR", PROJECT_ROOT / "data" / "input" / "confluence")
-)
-
-SUPPORTED_EXTENSIONS: tuple[str, ...] = ("md",)
-
-# Directory scanned for the "UI designs" tab (screens exported from Figma).
-# Override with the TLGEN_UI_DIR environment variable.
-UI_DOCUMENTS_DIR = Path(
-    os.environ.get("TLGEN_UI_DIR", PROJECT_ROOT / "data" / "input" / "figma")
-)
+SUPPORTED_EXTENSIONS: tuple[str, ...] = ("md", "pdf", "docx", "xlsx")
 
 UI_EXTENSIONS: tuple[str, ...] = ("png", "pdf")
 
-STEPS: tuple[str, ...] = ("Documents", "Initiative", "Test Data", "Review", "Generation")
+STEPS: tuple[str, ...] = ("Documents", "Initiative & Tests", "Review", "Generation")
 
-REVIEW_STEP = 3
-PROGRESS_STEP = 4
+REVIEW_STEP = 2
+PROGRESS_STEP = 3
+
+# Free-text box "how to set up the tests": maximum length (also applied in the prompt builder).
+TEST_INSTRUCTIONS_MAX_CHARS = 2000
+TEST_INSTRUCTIONS_HELP = (
+    "Facoltativo. Il modello lo usa per impostare i test (priorità, copertura, scenari da "
+    "privilegiare). Non cambia il numero di test né le regole di generazione."
+)
+TITLES_ONLY_HELP = (
+    "Genera solo i titoli dei casi di test: niente step e niente descrizione (le note restano "
+    "vuote). Più veloce e molto più economico. Test Boost non si applica."
+)
+SCREEN_CHECKS_HELP = (
+    "Aggiunge un caso di verifica per ogni schermata (e variante di stato) dei design UI, "
+    "oltre al numero di test indicato: Error Page, Thank You Page o schermata. "
+    "Al massimo uno per schermata. Richiede i design UI."
+)
+TEST_INSTRUCTIONS_PLACEHOLDER = (
+    "Es.: dai priorità ai casi negativi; un test per ogni stato del pagamento; "
+    "verifica sempre i messaggi di errore."
+)
 
 # Backend pipeline stages shown in the progress screen: (key, label, description)
 PIPELINE_STAGES: tuple[tuple[str, str, str], ...] = (
-    ("inputs", "Prepare inputs", "Documents and user data"),
+    ("inputs", "Prepare inputs", "Documents (PDFs and images read by Gemini) and user data"),
     ("prompt1", "Write prompt 1", "Requirements extraction prompt"),
-    ("requirements", "Generate requirements", "Requirements JSON"),
+    ("requirements", "Generate requirements", "One request per document, in parallel"),
+    (
+        "consolidate",
+        "Consolidate requirements",
+        "Merge similar requirements of different documents (two or more documents)",
+    ),
     ("ui", "Analyze UI designs", "Figma screens → UI spec JSON"),
     ("prompt2", "Plan test cases", "Split by user story"),
     ("test_cases", "Generate test cases", "Case list and steps per user story, checked"),

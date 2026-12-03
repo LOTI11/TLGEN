@@ -158,18 +158,25 @@ Procedi così:
    verificabili e funzionalmente distinte (acceptance criteria, business rules,
    stati, flussi alternativi ed errori esplicitamente documentati).
 
-2. Se le condizioni distinte sono PIÙ di NUMERO_CASI_TEST: raggruppa nello
+2. COPERTURA PRIMA DEL NUMERO: se NUMERO_CASI_TEST è maggiore o uguale al numero
+   dei requisiti ricevuti, OGNI requisito deve avere almeno un caso, collegato a lui
+   con il suo requirement_ref. Assegna PRIMA un caso a ogni requisito, poi distribuisci
+   i casi che restano in base alla complessità. Non concentrare molti casi su pochi
+   requisiti lasciandone altri senza caso: un caso collegato a un requisito non
+   «copre» un altro requisito, nemmeno se descrivono flussi simili.
+
+3. Se le condizioni distinte sono PIÙ di NUMERO_CASI_TEST: raggruppa nello
    stesso caso le condizioni affini che si verificano nello stesso flusso
    e dai priorità ai flussi principali e alle condizioni più critiche, in modo
    che ogni requisito abbia almeno un caso quando il numero lo consente.
    Individua esattamente NUMERO_CASI_TEST casi.
 
-3. Se le condizioni distinte sono MENO di NUMERO_CASI_TEST: l'integrità della
+4. Se le condizioni distinte sono MENO di NUMERO_CASI_TEST: l'integrità della
    test list ha la precedenza sul numero. Individua il massimo numero di casi
-   supportato dai requisiti, senza inventare comportamenti, senza duplicare e
-   senza creare varianti artificiali.
+   supportato dai requisiti (almeno uno per requisito), senza inventare
+   comportamenti, senza duplicare e senza creare varianti artificiali.
 
-4. In ogni caso valgono le REGOLE OBBLIGATORIE.
+5. In ogni caso valgono le REGOLE OBBLIGATORIE.
 {{/MODALITA}}
 
 Puoi separare in casi di test differenti condizioni funzionalmente

@@ -203,3 +203,45 @@ def test_test_case_model_accepts_the_extra_epic_id_field():
     )
     assert case.initiative_id == "1234567"
     assert not hasattr(case, "epic_id")
+
+
+# ------------------------------------------- istruzioni dell'utente sull'impostazione dei test
+
+
+def test_user_instructions_are_added_as_a_lower_priority_section_in_both_phases():
+    requirements = [{"ref": "R1", "title": "T"}]
+    cases = [{"case_ref": "C1"}]
+    outline = build_outline_prompt(requirements, None, [], None, output_file=None, instructions="Più casi negativi")
+    detail = build_detail_prompt(cases, requirements, None, output_file=None, instructions="Più casi negativi")
+    for prompt in (outline, detail):
+        assert "ISTRUZIONI DELL'UTENTE SULL'IMPOSTAZIONE DEI TEST" in prompt
+        assert "Più casi negativi" in prompt
+        assert "priorità INFERIORE" in prompt
+
+
+def test_empty_instructions_leave_the_prompts_unchanged():
+    requirements = [{"ref": "R1", "title": "T"}]
+    cases = [{"case_ref": "C1"}]
+    base_outline = build_outline_prompt(requirements, None, [], None, output_file=None)
+    base_detail = build_detail_prompt(cases, requirements, None, output_file=None)
+    assert build_outline_prompt(requirements, None, [], None, output_file=None, instructions="  \n ") == base_outline
+    assert build_detail_prompt(cases, requirements, None, output_file=None, instructions="") == base_detail
+    assert "ISTRUZIONI DELL'UTENTE" not in base_outline + base_detail
+
+
+def test_instructions_are_limited_in_length():
+    from services.prompt_builder import MAX_TEST_INSTRUCTIONS_CHARS
+
+    prompt = build_outline_prompt(
+        [{"ref": "R1"}], None, [], None, output_file=None, instructions="x" * (MAX_TEST_INSTRUCTIONS_CHARS + 500)
+    )
+    assert "x" * MAX_TEST_INSTRUCTIONS_CHARS in prompt
+    assert "x" * (MAX_TEST_INSTRUCTIONS_CHARS + 1) not in prompt
+
+
+def test_precise_outline_prompt_asks_coverage_before_the_number_and_indicative_does_not():
+    requirements = [{"ref": "R1", "title": "T"}]
+    precise = build_outline_prompt(requirements, None, [], 10, output_file=None)
+    indicative = build_outline_prompt(requirements, None, [], None, output_file=None)
+    assert "COPERTURA PRIMA DEL NUMERO" in precise and "Assegna PRIMA un caso a ogni requisito" in precise
+    assert "COPERTURA PRIMA DEL NUMERO" not in indicative

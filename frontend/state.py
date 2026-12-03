@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 import streamlit as st
 
@@ -14,6 +15,7 @@ STAGE_PENDING = "pending"
 STAGE_RUNNING = "running"
 STAGE_DONE = "done"
 STAGE_ERROR = "error"
+STAGE_CANCELLED = "cancelled"  # stopped by the user
 
 
 def _initial_stage_status() -> dict[str, str]:
@@ -23,13 +25,13 @@ def _initial_stage_status() -> dict[str, str]:
 @dataclass
 class AppState:
     step: int = 0
-    selected_repo_documents: set[str] = field(default_factory=set)
     uploaded_documents: dict[str, bytes] = field(default_factory=dict)
     uploader_nonce: int = 0
     # UI designs (PNG/PDF exported from Figma): optional, same structure as above.
-    selected_repo_ui: set[str] = field(default_factory=set)
     uploaded_ui: dict[str, bytes] = field(default_factory=dict)
     ui_uploader_nonce: int = 0
+    # Check of each requirements document right after the upload (services.document_inspection).
+    inspections: dict[str, Any] = field(default_factory=dict)
     initiative: dict[str, str] = field(
         default_factory=lambda: {
             "name": "",
@@ -40,12 +42,29 @@ class AppState:
     )
     test_count: int = 0
     test_count_mode: str = DEFAULT_TEST_COUNT_MODE
+    # Free-text instructions on how to set up the tests (optional, Initiative & Tests screen).
+    test_instructions: str = ""
+    # Only the test case titles: no steps, no description (and no Test Boost).
+    titles_only: bool = False
+    # One extra case per screen/variant of the UI designs, in addition to the requested number.
+    screen_checks: bool = False
     # Test Boost: complete the short cases to meet the step distribution (off by default).
     test_boost: bool = False
     # Pipeline progress, to be updated by the backend integration.
     stage_status: dict[str, str] = field(default_factory=_initial_stage_status)
     stage_detail: dict[str, str] = field(default_factory=dict)
     generation_pending: bool = False
+    # Background run of the pipeline (frontend.actions.PipelineRun); None when idle.
+    runner: Any = None
+    # Stages that apply to this run (e.g. no Test Boost when it is off); () = all of them.
+    active_stages: tuple[str, ...] = ()
+    # Tokens used by each stage: key -> {input, output, reasoning, requests}.
+    stage_usage: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Results of the finished stages, kept to resume a Retry without paying them again.
+    stage_snapshots: dict[str, dict[str, Any]] = field(default_factory=dict)
+    resume: bool = False  # the pending run is a Retry that may reuse the snapshots
+    retry_note: str = ""  # "Retry at <date time> · resuming from: <stage>"
+    stopped_at: str = ""  # key of the stage that failed or was stopped
     # Output of stage 1 (Prepare inputs): input text for Prompt 1, also per document.
     requirements_text: str = ""
     source_texts: list[str] = field(default_factory=list)
@@ -65,6 +84,8 @@ class AppState:
     export_file: str = ""
     # Non-blocking notices for the user (e.g. JSON repaired automatically).
     warnings: list[str] = field(default_factory=list)
+    # Report of the issues found while processing the documents (see services.processing_report).
+    report_items: list[dict] = field(default_factory=list)
 
 
 def get_state() -> AppState:
@@ -77,17 +98,46 @@ def go_to(step: int) -> None:
     get_state().step = max(0, min(step, len(STEPS) - 1))
 
 
-def set_stage_status(stage_key: str, status: str, detail: str = "") -> None:
-    """Update one pipeline stage (pending/running/done/error) and its detail text."""
-    state = get_state()
+def set_stage_status(
+    stage_key: str, status: str, detail: str = "", state: AppState | None = None
+) -> None:
+    """Update one pipeline stage (pending/running/done/error/cancelled) and its detail text.
+
+    The pipeline thread passes ``state`` explicitly: it has no Streamlit session context.
+    """
+    state = state or get_state()
     state.stage_status[stage_key] = status
     state.stage_detail[stage_key] = detail
 
 
-def reset_pipeline() -> None:
-    state = get_state()
+def visible_stages(state: AppState) -> tuple[tuple[str, str, str], ...]:
+    """The pipeline stages that apply to the current run (all of them before it starts)."""
+    stages = PIPELINE_STAGES
+    if state.active_stages:
+        stages = tuple(stage for stage in stages if stage[0] in state.active_stages)
+    if state.titles_only:  # the test cases stage only lists the cases
+        stages = tuple(
+            ("test_cases", "Generate test case titles", "Case list only: no steps, no description")
+            if stage[0] == "test_cases"
+            else stage
+            for stage in stages
+        )
+    return stages
+
+
+def reset_pipeline(keep_snapshots: bool = False, state: AppState | None = None) -> None:
+    """Clear the results of the last run; ``keep_snapshots`` keeps them for a Retry to reuse."""
+    state = state or get_state()
+    if not keep_snapshots:
+        state.stage_snapshots = {}
+        state.stopped_at = ""
+    state.active_stages = ()
+    state.stage_usage = {}
+    state.retry_note = ""
+    state.resume = False
     state.stage_status = _initial_stage_status()
     state.stage_detail = {}
+    state.runner = None
     state.requirements_text = ""
     state.source_texts = []
     state.requirements_prompt = ""
@@ -98,3 +148,4 @@ def reset_pipeline() -> None:
     state.boost_report_json = ""
     state.export_file = ""
     state.warnings = []
+    state.report_items = []

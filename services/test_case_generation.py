@@ -22,7 +22,10 @@ mai all'export un caso incompleto.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,7 +34,14 @@ from typing import Any
 from pydantic import ValidationError
 
 from models.TestCase import StepType, TestCase
-from models.llm_schemas import DetailCase, DetailResponse, OutlineCase, OutlineResponse, CaseKind
+from models.llm_schemas import (
+    CaseKind,
+    DetailCase,
+    DetailResponse,
+    OutlineCase,
+    OutlineResponse,
+    ScreenChecksResponse,
+)
 from services.json_generation import (
     DATA_INPUT,
     TEST_CASES_JSON_FILE,
@@ -47,10 +57,12 @@ from services.prompt_builder import (
     InitiativeData,
     build_detail_prompt,
     build_outline_prompt,
+    build_screen_checks_prompt,
 )
 
 OUTLINE_THINKING_BUDGET = 8192
 DETAIL_THINKING_BUDGET = 6144
+SCREENS_THINKING_BUDGET = 4096
 # Casi per richiesta nella fase B: circa 5 x 25 step x 110 token = 14.000 token,
 # molto sotto il massimo in uscita anche con il ragionamento.
 DETAIL_BATCH_SIZE = 5
@@ -121,10 +133,39 @@ class UserStory:
         ]
 
 
+def normalize_title(title: str) -> str:
+    """Titolo confrontabile: senza maiuscole, accenti e punteggiatura (due titoli uguali = stesso caso)."""
+    text = unicodedata.normalize("NFKD", title or "").encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
+def screen_key(screen: Mapping[str, Any]) -> str:
+    """Identità di una schermata: la stessa schermata collegata a più documenti ha la stessa chiave."""
+    return hashlib.sha1(json.dumps(screen, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def trim_to_target(outline: list[tuple[int, OutlineCase]], target: int) -> list[tuple[int, OutlineCase]]:
+    """Porta l'elenco a ``target`` casi togliendo i casi in eccesso dai requisiti che ne hanno di più.
+
+    Non toglie mai l'ultimo caso di un requisito: la copertura ha la precedenza sul numero.
+    """
+    items = list(outline)
+    while len(items) > target:
+        counts: dict[int, int] = {}
+        for index, _ in items:
+            counts[index] = counts.get(index, 0) + 1
+        crowded = max(counts, key=lambda i: (counts[i], i))
+        if counts[crowded] <= 1:
+            break
+        last = max(n for n, (index, _) in enumerate(items) if index == crowded)
+        del items[last]
+    return items
+
+
 def use_case_name(source_id: str) -> str:
     """source_id senza estensione del file (regola di requirement_use_case)."""
     name = (source_id or "").strip()
-    return re.sub(r"\.(md|pdf|docx|json|txt)$", "", name, flags=re.IGNORECASE)
+    return re.sub(r"\.(md|pdf|docx|xlsx|json|txt)$", "", name, flags=re.IGNORECASE)
 
 
 def _story_key(source_id: str) -> str:
@@ -293,15 +334,20 @@ class _Case:
     """Un caso durante la generazione."""
 
     ref: str  # C1, C2, ... (univoco nella user story)
-    requirement_index: int
+    requirement_index: int | None  # None: verifica di una schermata, collegata al documento
     outline: OutlineCase
     detail: DetailCase | None = None
     issues: list[str] = field(default_factory=list)
+    screen: str | None = None  # nome (e stato) della schermata verificata, solo per i casi UI
 
     def payload(self, story: UserStory) -> dict[str, Any]:
+        if self.requirement_index is None:  # il "requisito" è il documento della user story
+            requirement_title = story.label
+        else:
+            requirement_title = story.requirements[self.requirement_index].get("title")
         return {
             "case_ref": self.ref,
-            "requirement_title": story.requirements[self.requirement_index].get("title"),
+            "requirement_title": requirement_title,
             "test_case_title": self.outline.test_case_title,
             "scenario_test_case": self.outline.scenario_test_case,
             "test_type": self.outline.test_type.value,
@@ -332,7 +378,19 @@ class TestListGenerator:
         prompt_dir: Path | None = TEST_CASES_PROMPT_DIR,
         raw_dir: Path | None = TEST_CASES_RAW_DIR,
         partial_file: Path | None = TEST_CASES_PARTIAL_FILE,
+        instructions: str = "",
+        titles_only: bool = False,
+        screen_checks: bool = False,
     ) -> None:
+        # In più dei casi sui requisiti: un caso di verifica per ogni schermata/variante dei design.
+        self.screen_checks = screen_checks
+        # Unicità tra le user story: schermate già verificate e titoli già generati.
+        self._screens_covered: set[str] = set()
+        self._seen_titles: set[str] = set()
+        self.duplicates = 0
+        self.instructions = instructions
+        # Solo l'elenco dei casi (fase A): niente step, niente descrizione, niente fase B.
+        self.titles_only = titles_only
         self.llm = llm
         self.initiative = initiative
         self.on_status = on_status
@@ -382,6 +440,7 @@ class TestListGenerator:
                 known_titles,
                 subset_target,
                 output_file=prompt_file,
+                instructions=self.instructions,
             )
             allowed = {story.ref(i) for i in subset}
             parsed: list[OutlineCase] = []
@@ -425,6 +484,95 @@ class TestListGenerator:
 
         return message
 
+    # ---------------------------------------------------- verifiche delle schermate
+
+    def _screen_checks(
+        self, story: UserStory, number: int, known_titles: Sequence[str], first_number: int
+    ) -> list[_Case]:
+        """Un caso di verifica per ogni schermata (o variante di stato) collegata alla user story.
+
+        Il numero è limitato dal codice: al massimo una voce per schermata, qualunque cosa
+        risponda il modello. Non incide sul numero di casi richiesto sui requisiti.
+        """
+        ui = story.ui_spec or {}
+        # A screen linked to several documents is checked once, in the first user story that
+        # has it: the same case is not written again for every document.
+        screens = [
+            s for s in (ui.get("screens") or []) if screen_key(s) not in self._screens_covered
+        ]
+        if not screens:
+            return []
+        keys = [screen_key(s) for s in screens]
+        labels = {f"U{i + 1}": _screen_label(s) for i, s in enumerate(screens)}
+        payload = [{"ref": f"U{i + 1}", **s} for i, s in enumerate(screens)]
+        flows = list(ui.get("flows") or [])
+
+        def run(subset: Sequence[str]) -> list[Any]:
+            prompt_file, raw_file = self._files(number, "schermate")
+            prompt = build_screen_checks_prompt(
+                [p for p in payload if p["ref"] in subset],
+                flows,
+                known_titles,
+                output_file=prompt_file,
+                instructions=self.instructions,
+            )
+            parsed: list[Any] = []
+
+            def check(data: Any) -> None:
+                try:
+                    response = ScreenChecksResponse.model_validate(data)
+                except ValidationError as exc:
+                    raise JsonGenerationError(f"verifiche non valide: {exc}") from exc
+                found = [c.screen_ref.strip() for c in response.checks]
+                wrong = [r for r in found if r not in subset]
+                if wrong:
+                    raise JsonGenerationError(f"schermate inesistenti: {wrong}")
+                if len(set(found)) != len(found):
+                    raise JsonGenerationError("più verifiche per la stessa schermata")
+                if any(not c.test_case_title.strip() for c in response.checks):
+                    raise JsonGenerationError("verifica senza titolo")
+                parsed[:] = response.checks
+
+            request_json(
+                self.llm,
+                prompt,
+                schema=ScreenChecksResponse,
+                thinking_budget=SCREENS_THINKING_BUDGET,
+                raw_file=raw_file,
+                check=check,
+                on_status=self.on_status,
+            )
+            return list(parsed)
+
+        parts = split_on_truncation(list(labels), run, on_split=self._split_message("screens"))
+        answered = [item for part in parts for item in part]
+        # One case per screen is the rule: the screens the model left out get one more try.
+        missing = [ref for ref in labels if ref not in {c.screen_ref.strip() for c in answered}]
+        if missing:
+            self._status(f"US {number} · screen checks for {len(missing)} skipped screens…")
+            retry = split_on_truncation(missing, run, on_split=self._split_message("screens"))
+            answered += [item for part in retry for item in part]
+            still = [ref for ref in labels if ref not in {c.screen_ref.strip() for c in answered}]
+            if still:
+                self.warnings.append(
+                    f"{story.label}: nessuna verifica per le schermate "
+                    + ", ".join(labels[ref] for ref in still)
+                    + "."
+                )
+        self._screens_covered.update(keys)  # asked once: not asked again for another document
+        cases = []
+        for offset, check in enumerate(answered):
+            ref = check.screen_ref.strip()
+            outline = OutlineCase(
+                requirement_ref=ref,
+                test_case_title=check.test_case_title.strip(),
+                scenario_test_case=check.scenario_test_case.strip(),
+                test_type=CaseKind.FUNZIONALE,
+                covered_conditions=[c.strip() for c in check.covered_conditions if c.strip()],
+            )
+            cases.append(_Case(f"C{first_number + offset}", None, outline, screen=labels[ref]))
+        return cases
+
     # -------------------------------------------------------------- fase B
 
     def _detail(
@@ -436,10 +584,14 @@ class TestListGenerator:
             prompt_file, raw_file = self._files(number, "step")
             prompt = build_detail_prompt(
                 [c.payload(story) for c in subset],
-                story.payload(sorted({c.requirement_index for c in subset}), with_ref=False),
+                story.payload(
+                    sorted({c.requirement_index for c in subset if c.requirement_index is not None}),
+                    with_ref=False,
+                ),
                 story.ui_spec,
                 corrections,
                 output_file=prompt_file,
+                instructions=self.instructions,
             )
             expected = [c.ref for c in subset]
             details: dict[str, DetailCase] = {}
@@ -487,9 +639,13 @@ class TestListGenerator:
     # -------------------------------------------------------------- assemblaggio
 
     def _test_case(self, story: UserStory, case: _Case) -> dict[str, Any]:
-        requirement = story.requirements[case.requirement_index]
+        screen = case.requirement_index is None
+        # Una verifica di schermata si collega al documento: i dati di tracciabilità sono quelli
+        # della user story (stessi per tutti i suoi requisiti) e non ha un requisito proprio.
+        requirement = story.requirements[0 if screen else case.requirement_index]
         detail = case.detail
-        assert detail is not None
+        if detail is None and not self.titles_only:
+            raise JsonGenerationError(f"caso senza dettaglio: {case.outline.test_case_title}")
         test_case = TestCase(
             initiative_id=str(requirement.get("iniziativa_id") or ""),
             application_module=None,
@@ -498,12 +654,12 @@ class TestListGenerator:
             macro_area=self.initiative.name.strip() or None,
             id2=None,
             requirement_use_case=use_case_name(str(requirement.get("source_id") or "")),
-            id3=str(requirement.get("confluence_id") or ""),
+            id3="" if screen else str(requirement.get("confluence_id") or ""),
             scenario_functionality=SCENARIO_FUNCTIONALITY,
             scenario_test_case=case.outline.scenario_test_case,
             test_case_title=case.outline.test_case_title,
-            test_case_macro_funzionalita=requirement.get("title"),
-            description_notes=detail.description_notes.strip() or None,
+            test_case_macro_funzionalita=None if screen else requirement.get("title"),
+            description_notes=(detail.description_notes.strip() or None) if detail else None,
             test_type=case.outline.test_type.value,
             level="",
             estimated_duration=ESTIMATED_DURATION,
@@ -515,12 +671,17 @@ class TestListGenerator:
                     "actions_and_data": step.actions_and_data.strip(),
                     "expected_result": step.expected_result.strip(),
                 }
-                for number, step in enumerate(detail.steps, start=1)  # numerazione sempre 1..n
+                for number, step in enumerate(
+                    detail.steps if detail else [], start=1  # numerazione sempre 1..n
+                )
             ],
         )
         data = test_case.model_dump(mode="json")
         # epic_id non è nel modello TestCase ma resta nel JSON (tracciabilità).
         data["epic_id"] = requirement.get("epic_id")
+        if screen:  # non nel modello TestCase: serve a contare e distinguere le verifiche di schermata
+            data["origin"] = "screen"
+            data["screen"] = case.screen
         return data
 
     # -------------------------------------------------------------- esecuzione
@@ -542,15 +703,54 @@ class TestListGenerator:
             titles = known_titles + [c.test_case_title for _, c in outline]
             outline += self._outline(story, number, missing, titles, None)
             missing = [i for i in indexes if all(i != idx for idx, _ in outline)]
+        # Preciso: ogni requisito ha comunque almeno un caso, se la quota lo consente. Una richiesta
+        # in più chiede un caso per ogni requisito scoperto; se il totale supera la quota, i casi
+        # in eccesso si tolgono dai requisiti che ne hanno di più.
+        if missing and precise and story.target and story.target >= len(indexes):
+            self._status(f"{prefix} · case list for {len(missing)} uncovered requirements (precise)…")
+            titles = known_titles + [c.test_case_title for _, c in outline]
+            outline += self._outline(story, number, missing, titles, len(missing))
+            outline = trim_to_target(outline, story.target)
+            missing = [i for i in indexes if all(i != idx for idx, _ in outline)]
         for i in missing:
             self.warnings.append(
                 f"{story.label}: nessun caso di test per il requisito "
                 f"'{story.requirements[i].get('title')}'."
             )
+        # Casi univoci: un titolo identico a uno già generato (anche da un altro documento) non
+        # si riscrive.
+        unique: list[tuple[int, OutlineCase]] = []
+        for index, item in outline:
+            key = normalize_title(item.test_case_title)
+            if key in self._seen_titles:
+                self.duplicates += 1
+                continue
+            self._seen_titles.add(key)
+            unique.append((index, item))
+        outline = unique
         if not outline:
             return []
 
         cases = [_Case(f"C{n}", index, item) for n, (index, item) in enumerate(outline, start=1)]
+        if self.screen_checks and story.ui_spec:
+            self._status(f"{prefix} · screen checks…")
+            try:
+                titles = known_titles + [c.outline.test_case_title for c in cases]
+                screens = self._screen_checks(story, number, titles, len(cases) + 1)
+                for case in screens:
+                    key = normalize_title(case.outline.test_case_title)
+                    if key in self._seen_titles:
+                        self.duplicates += 1
+                        continue
+                    self._seen_titles.add(key)
+                    cases.append(case)
+            except Exception as exc:  # the requirement cases must not be lost for this
+                self.warnings.append(
+                    f"{story.label}: verifiche delle schermate non generate ({type(exc).__name__}: {exc})."
+                )
+        if self.titles_only:
+            known_titles += [c.outline.test_case_title for c in cases]
+            return [self._test_case(story, case) for case in cases]
         for start in range(0, len(cases), DETAIL_BATCH_SIZE):
             batch = cases[start : start + DETAIL_BATCH_SIZE]
             self._status(
@@ -590,6 +790,11 @@ class TestListGenerator:
             if self.partial_file is not None:
                 save_json({"test_cases": test_cases}, self.partial_file)
 
+        if self.duplicates:
+            self.warnings.append(
+                f"{self.duplicates} casi con titolo identico a uno già generato (stessa informazione "
+                "ripetuta, anche in più documenti) non sono stati riscritti."
+            )
         if not test_cases:
             raise JsonGenerationError(
                 "Nessun caso di test generato. " + (self.warnings[0] if self.warnings else "")
@@ -609,12 +814,18 @@ def generate_test_list(
     count_mode: str,
     on_status: StatusCallback | None = None,
     json_file: Path = TEST_CASES_JSON_FILE,
+    instructions: str = "",
+    titles_only: bool = False,
+    screen_checks: bool = False,
     **paths: Any,
 ) -> GenerationReport:
-    """Pianifica per user story e genera la test list completa."""
+    """Pianifica per user story e genera la test list completa (o i soli titoli dei casi)."""
     stories = plan_user_stories(requirements_data, ui_spec)
     if not stories:
         raise JsonGenerationError("Il JSON dei requisiti non contiene requisiti.")
     allocate_targets(stories, target_count, count_mode)
-    generator = TestListGenerator(llm, initiative, on_status, **paths)
+    generator = TestListGenerator(
+        llm, initiative, on_status, instructions=instructions,
+        titles_only=titles_only, screen_checks=screen_checks, **paths
+    )
     return generator.run(stories, json_file, precise=count_mode == COUNT_MODE_PRECISE and bool(target_count))

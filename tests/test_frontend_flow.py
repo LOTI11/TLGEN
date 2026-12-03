@@ -1,6 +1,6 @@
 """UI regression tests for the Streamlit frontend (no LLM calls, no pipeline run).
 
-They protect the widget keys, the session state and the 5-step flow while the
+They protect the widget keys, the session state and the 4-step flow while the
 look of the app evolves.
 """
 
@@ -24,18 +24,8 @@ INITIATIVE_KEYS = ("init_name", "init_id", "init_epic", "init_requirement_id")
 
 
 @pytest.fixture
-def docs_dir(tmp_path, monkeypatch):
-    (tmp_path / "a.md").write_text("# A", encoding="utf-8")
-    (tmp_path / "b.md").write_text("# B", encoding="utf-8")
-    ui_dir = tmp_path / "figma"
-    ui_dir.mkdir()
-    (ui_dir / "home.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
-    (ui_dir / "flow.pdf").write_bytes(b"%PDF-1.4 fake")
-    (ui_dir / "notes.txt").write_text("ignored", encoding="utf-8")
-    import frontend.documents as documents
-
-    monkeypatch.setattr(documents, "DOCUMENTS_DIR", tmp_path)
-    monkeypatch.setattr(documents, "UI_DOCUMENTS_DIR", ui_dir)
+def docs_dir(tmp_path):
+    """A temporary directory for the tests that write files (documents are uploaded, not read from folders)."""
     return tmp_path
 
 
@@ -54,23 +44,35 @@ def _state(at: AppTest):
     return at.session_state[STATE_KEY]
 
 
+def _upload(at: AppTest, name: str, group: str = "stories") -> AppTest:
+    """Put a file in the uploaded documents (the file uploader widget cannot be driven by AppTest)."""
+    state = _state(at)
+    target = state.uploaded_documents if group == "stories" else state.uploaded_ui
+    target[name] = b"# content"
+    return at.run()
+
+
 def _go_to_initiative(at: AppTest) -> AppTest:
-    at.checkbox(key="repo_doc_a.md").check().run()
+    at = _upload(at, "a.md")
     return _click(at, "Continue")
 
 
 def _fill_initiative(at: AppTest) -> AppTest:
+    """Fill the initiative fields (same screen as the test data); stays on the screen."""
     for key in INITIATIVE_KEYS:
         at.text_input(key=key).input(f"value of {key}")
-    at.run()
-    return _click(at, "Continue")
+    return at.run()
 
 
-def test_documents_step_lists_repository_documents(docs_dir):
+def _badges(at: AppTest) -> list[str]:
+    return [m.value for m in at.markdown if ":blue-badge[" in m.value or ":violet-badge[" in m.value]
+
+
+def test_documents_step_has_no_folder_listing(docs_dir):
     at = _app()
     assert _state(at).step == 0
-    assert at.checkbox(key="repo_doc_a.md")
-    assert at.checkbox(key="repo_doc_b.md")
+    assert len(at.checkbox) == 0  # no "select all" and no folder documents
+    assert not any("folder" in c.value.lower() for c in at.caption)
 
 
 def test_continue_requires_a_document(docs_dir):
@@ -79,107 +81,62 @@ def test_continue_requires_a_document(docs_dir):
     assert at.error
 
 
-def test_documents_selection_is_stored(docs_dir):
+def test_uploaded_documents_are_listed_with_their_colored_label(docs_dir):
     at = _app()
-    at.checkbox(key="repo_doc_a.md").check().run()
-    at.checkbox(key="repo_doc_b.md").check().run()
-    assert _state(at).selected_repo_documents == {"a.md", "b.md"}
-
-
-def test_ui_tab_lists_only_png_and_pdf(docs_dir):
-    at = _app()
-    assert at.checkbox(key="ui_doc_home.png")
-    assert at.checkbox(key="ui_doc_flow.pdf")
-    assert not any(c.key == "ui_doc_notes.txt" for c in at.checkbox)
-    # The user story checkboxes are not mixed with the UI ones.
-    assert not any(c.key == "repo_doc_home.png" for c in at.checkbox)
-
-
-def test_ui_selection_is_stored_separately(docs_dir):
-    at = _app()
-    at.checkbox(key="ui_doc_home.png").check().run()
-    at.checkbox(key="repo_doc_a.md").check().run()
-    state = _state(at)
-    assert state.selected_repo_ui == {"home.png"}
-    assert state.selected_repo_documents == {"a.md"}
-
-
-def test_select_all_checks_and_unchecks_every_folder_document(docs_dir):
-    at = _app()
-    at = at.checkbox(key="select_all").check().run()
-    assert not at.exception
-    assert _state(at).selected_repo_documents == {"a.md", "b.md"}
-    assert at.checkbox(key="repo_doc_a.md").value and at.checkbox(key="repo_doc_b.md").value
-    assert _state(at).selected_repo_ui == set()  # the UI box is independent
-
-    at = at.checkbox(key="select_all").uncheck().run()
-    assert _state(at).selected_repo_documents == set()
-    assert not at.checkbox(key="repo_doc_a.md").value
-
-
-def test_select_all_works_for_ui_designs(docs_dir):
-    at = _app()
-    at = at.checkbox(key="ui_select_all").check().run()
-    assert _state(at).selected_repo_ui == {"home.png", "flow.pdf"}
-    assert _state(at).selected_repo_documents == set()
-
-
-def test_select_all_follows_the_single_checkboxes(docs_dir):
-    at = _app()
-    at.checkbox(key="repo_doc_a.md").check().run()
-    assert at.checkbox(key="select_all").value is False
-    at = at.checkbox(key="repo_doc_b.md").check().run()
-    assert at.checkbox(key="select_all").value is True
-    at = at.checkbox(key="repo_doc_a.md").uncheck().run()
-    assert at.checkbox(key="select_all").value is False
-
-
-def test_selection_survives_going_to_the_next_step_and_back(docs_dir):
-    at = _app()
-    at = at.checkbox(key="ui_select_all").check().run()
-    at = _go_to_initiative(at)
-    at = _click(at, "Back")
-    assert at.checkbox(key="repo_doc_a.md").value
-    assert at.checkbox(key="ui_doc_home.png").value and at.checkbox(key="ui_select_all").value
-
-
-def test_remove_unselects_a_folder_document(docs_dir):
-    at = _app()
-    at.checkbox(key="repo_doc_a.md").check().run()
-    at.checkbox(key="ui_doc_home.png").check().run()
-    at = at.button(key="ui_rm_repository_home.png").click().run()
-    assert not at.exception
-    state = _state(at)
-    assert state.selected_repo_ui == set()
-    assert at.checkbox(key="ui_doc_home.png").value is False
-    assert state.selected_repo_documents == {"a.md"}
+    at = _upload(at, "login.md")
+    at = _upload(at, "specs.docx")
+    at = _upload(at, "home.png", group="ui")
+    badges = _badges(at)
+    # one badge in each upload box, one per listed file and the two counters
+    assert sum(":blue-badge[" in b and "Requirements" in b for b in badges) >= 3
+    assert sum(":violet-badge[" in b and "UI" in b for b in badges) >= 2
+    assert {"login.md", "specs.docx", "home.png"} <= {
+        w.value.split(" ", 1)[1] for w in at.markdown if "login.md" in w.value or "specs.docx" in w.value or "home.png" in w.value
+    }
 
 
 def test_remove_drops_an_uploaded_document(docs_dir):
     at = _app()
-    _state(at).uploaded_documents["new.md"] = b"# New"
-    at.run()
+    at = _upload(at, "new.md")
     at = at.button(key="rm_upload_new.md").click().run()
     assert not at.exception
     assert _state(at).uploaded_documents == {}
 
 
+def test_remove_drops_an_uploaded_ui_design(docs_dir):
+    at = _app()
+    at = _upload(at, "a.md")
+    at = _upload(at, "home.png", group="ui")
+    at = at.button(key="ui_rm_upload_home.png").click().run()
+    assert _state(at).uploaded_ui == {}
+    assert list(_state(at).uploaded_documents) == ["a.md"]
+
+
 def test_ui_designs_alone_are_not_enough(docs_dir):
     at = _app()
-    at.checkbox(key="ui_doc_home.png").check().run()
+    at = _upload(at, "home.png", group="ui")
     at = _click(at, "Continue")
     assert _state(at).step == 0
     assert at.error
 
 
-def test_review_lists_user_stories_and_ui_designs(docs_dir):
+def test_uploads_survive_going_to_the_next_step_and_back(docs_dir):
     at = _app()
-    at.checkbox(key="ui_doc_flow.pdf").check().run()
+    at = _upload(at, "home.png", group="ui")
+    at = _go_to_initiative(at)
+    at = _click(at, "Back")
+    assert list(_state(at).uploaded_documents) == ["a.md"]
+    assert list(_state(at).uploaded_ui) == ["home.png"]
+
+
+def test_review_lists_requirements_and_ui_designs(docs_dir):
+    at = _app()
+    at = _upload(at, "flow.pdf", group="ui")
     at = _fill_initiative(_go_to_initiative(at))
     at.number_input(key="test_count_input").set_value(3).run()
     at = _click(at, "Continue")
     headings = [m.value for m in at.markdown]
-    assert "#### User stories · 1" in headings
+    assert "#### Requirements · 1" in headings
     assert "#### UI designs · 1" in headings
 
 
@@ -194,9 +151,9 @@ def test_initiative_requires_all_fields(docs_dir):
 
 def test_test_count_must_be_at_least_one(docs_dir):
     at = _fill_initiative(_go_to_initiative(_app()))
-    assert _state(at).step == 2
+    assert _state(at).step == 1
     at = _click(at, "Continue")
-    assert _state(at).step == 2
+    assert _state(at).step == 1
     assert at.error
 
 
@@ -212,8 +169,8 @@ def test_full_flow_reaches_review_and_keeps_values(docs_dir):
 
     # Going back keeps what the user typed.
     at = _click(at, "Back")
-    at = _click(at, "Back")
     assert at.text_input(key="init_name").value == "value of init_name"
+    assert at.number_input(key="test_count_input").value == 3
 
 
 def test_generation_screen_without_run_does_not_call_the_pipeline(docs_dir):
@@ -239,20 +196,17 @@ def test_generation_screen_completed_offers_download(docs_dir, tmp_path):
     assert at.success
 
 
-def test_progress_board_updates_in_place_without_duplicates():
-    """The board is built once and synced many times (as during a real run)."""
+def test_progress_board_is_redrawn_from_the_state_without_duplicates():
+    """The live board is redrawn from the state on every tick (as while a run is going)."""
     script = """
-from frontend.components.progress_step import _build_board, _sync
+from frontend.components.progress_step import _render_board
 from frontend.state import STAGE_DONE, STAGE_RUNNING, get_state, set_stage_status
 
 state = get_state()
-board = _build_board()
 set_stage_status("inputs", STAGE_RUNNING, "Reading 1/2")
-_sync(board, state)
 state.requirements_text = "some text"
 set_stage_status("inputs", STAGE_DONE, "2 documents read")
-_sync(board, state)
-_sync(board, state)  # a repeated sync must not duplicate the result expander
+_render_board(state)
 """
     sys.path.insert(0, str(ROOT))
     at = AppTest.from_string(script, default_timeout=30).run()
@@ -278,12 +232,7 @@ render_navigation(state, locked=True)
 def test_back_is_enabled_again_once_generation_finishes(docs_dir, monkeypatch):
     """Pending run -> Back locked while it runs, redrawn enabled afterwards (no Gemini)."""
     import frontend.components.progress_step as progress_step
-    from frontend.state import get_state
-
-    def fake_run_generation(update_ui):
-        get_state().generation_pending = False  # what the real pipeline does first
-
-    monkeypatch.setattr(progress_step, "run_generation", fake_run_generation)
+    monkeypatch.setattr(progress_step, "start_generation", lambda state: None)  # no real run
     at = _app()
     state = _state(at)
     state.step = len(STEPS) - 1
@@ -340,7 +289,7 @@ def test_generation_card_names_the_precise_mode(docs_dir, tmp_path):
 
 def test_test_count_mode_defaults_to_indicative_and_is_remembered(docs_dir):
     at = _fill_initiative(_go_to_initiative(_app()))
-    assert _state(at).step == 2
+    assert _state(at).step == 1
     assert at.segmented_control(key="test_count_mode_input").value == "Indicativo"
     assert _state(at).test_count_mode == "indicativo"
 
@@ -459,3 +408,88 @@ def test_boost_stage_completes_the_cases_when_on(tmp_path, monkeypatch):
     )
     assert (tmp_path / "pre.json").is_file() and (tmp_path / "report.json").is_file()
     assert json.loads(state.boost_report_json)["buckets"][0]["obiettivo"] == 3
+
+
+def test_generation_screen_shows_report_grouped_by_category(docs_dir, tmp_path):
+    from services.processing_report import make_item, read_error_item
+
+    export = tmp_path / "Export.xlsm"
+    export.write_bytes(b"xlsm")
+    at = _app()
+    state = _state(at)
+    state.step = len(STEPS) - 1
+    state.stage_status = {key: STAGE_DONE for key, _, _ in PIPELINE_STAGES}
+    state.export_file = str(export)
+    state.report_items = [
+        make_item(
+            "conflitto_fonti",
+            requirement="Gestione OTP",
+            requirement_source="Login.md",
+            sources=["Login.md", "Specifiche.pdf"],
+            primary_value="3 tentativi",
+            other_value="5 tentativi",
+            decision="Mantenuto il valore del .md",
+            reason="Il .md è prioritario",
+        ),
+        read_error_item("rotto.pdf", "nessun testo estratto"),
+    ]
+    at.run()
+    assert not at.exception
+    titles = [e.label for e in at.expander]
+    assert "Conflitti tra fonti · 1" in titles
+    assert "Errori di elaborazione documenti · 1" in titles
+    assert not any("Nessuna problematica" in i.value for i in at.info)
+
+
+def test_generation_screen_reports_no_issues_when_done(docs_dir, tmp_path):
+    export = tmp_path / "Export.xlsm"
+    export.write_bytes(b"xlsm")
+    at = _app()
+    state = _state(at)
+    state.step = len(STEPS) - 1
+    state.stage_status = {key: STAGE_DONE for key, _, _ in PIPELINE_STAGES}
+    state.export_file = str(export)
+    at.run()
+    assert not at.exception
+    assert any(i.value == "Nessuna problematica rilevata durante l'elaborazione." for i in at.info)
+
+
+# -------------------------------------------- Initiative & Tests screen, instructions
+
+
+def test_initiative_and_test_data_are_one_screen_with_the_instructions_box(docs_dir):
+    assert STEPS == ("Documents", "Initiative & Tests", "Review", "Generation")
+    at = _go_to_initiative(_app())
+    assert at.text_input(key="init_name")
+    assert at.number_input(key="test_count_input")
+    assert at.toggle(key="test_boost_input")
+    assert at.text_area(key="test_instructions_input").value == ""
+
+
+def test_instructions_are_optional_remembered_and_shown_in_review(docs_dir):
+    at = _fill_initiative(_go_to_initiative(_app()))
+    at.number_input(key="test_count_input").set_value(3).run()
+    at = _click(at, "Continue")  # no instructions: still allowed
+    assert _state(at).step == STEPS.index("Review")
+    assert "#### Istruzioni per i test" not in [m.value for m in at.markdown]
+
+    at = _click(at, "Back")
+    at.text_area(key="test_instructions_input").input("Dai priorità ai casi negativi").run()
+    assert _state(at).test_instructions == "Dai priorità ai casi negativi"
+    at = _click(at, "Continue")
+    assert "#### Istruzioni per i test" in [m.value for m in at.markdown]
+    at = _click(at, "Back")
+    assert at.text_area(key="test_instructions_input").value == "Dai priorità ai casi negativi"
+
+
+def test_generation_start_draws_the_board_in_a_fresh_slot(docs_dir, monkeypatch):
+    """While the pipeline runs the body is drawn in an empty slot (no stale Review cards)."""
+    monkeypatch.setattr("frontend.components.progress_step.start_generation", lambda state: None)
+    at = _app()
+    state = _state(at)
+    state.step = len(STEPS) - 1
+    state.generation_pending = True
+    at.run()
+    assert not at.exception
+    assert "#### Initiative" not in [m.value for m in at.markdown]
+    assert any(m.value == "### Generation" or "Generation" in m.value for m in at.subheader)

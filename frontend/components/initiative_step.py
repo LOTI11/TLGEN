@@ -3,16 +3,13 @@ from __future__ import annotations
 import streamlit as st
 
 from frontend.state import AppState
-from frontend.ui import card, initiative_grid, step_title
+from frontend.ui import card, initiative_grid
 
 
-def render_initiative_step(state: AppState) -> None:
-    step_title(
-        "Initiative",
-        ":material/assignment:",
-        "Describe the initiative the Test List refers to.",
-    )
+def render_initiative_card(state: AppState) -> None:
+    """Initiative fields (part of the Initiative & Tests screen)."""
     with card("initiative"):
+        st.markdown("#### Initiative")
         for col, key, label in initiative_grid():
             with col:
                 state.initiative[key] = st.text_input(
