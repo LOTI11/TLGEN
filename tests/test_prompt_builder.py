@@ -237,3 +237,11 @@ def test_instructions_are_limited_in_length():
     )
     assert "x" * MAX_TEST_INSTRUCTIONS_CHARS in prompt
     assert "x" * (MAX_TEST_INSTRUCTIONS_CHARS + 1) not in prompt
+
+
+def test_precise_outline_prompt_asks_coverage_before_the_number_and_indicative_does_not():
+    requirements = [{"ref": "R1", "title": "T"}]
+    precise = build_outline_prompt(requirements, None, [], 10, output_file=None)
+    indicative = build_outline_prompt(requirements, None, [], None, output_file=None)
+    assert "COPERTURA PRIMA DEL NUMERO" in precise and "Assegna PRIMA un caso a ogni requisito" in precise
+    assert "COPERTURA PRIMA DEL NUMERO" not in indicative

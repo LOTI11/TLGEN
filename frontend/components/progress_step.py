@@ -285,15 +285,24 @@ def _render_boost_summary(state: AppState) -> None:
         )
 
 
-def _generated_test_count(state: AppState) -> int | None:
-    """Number of test cases in the generated JSON (None while not available)."""
+def _test_case_counts(state: AppState) -> tuple[int, int] | None:
+    """(cases on the requirements, screen checks) of the generated JSON; None if not available."""
     if not state.test_cases_json:
         return None
     try:
         items = json.loads(state.test_cases_json).get("test_cases")
     except (ValueError, AttributeError):
         return None
-    return len(items) if isinstance(items, list) else None
+    if not isinstance(items, list):
+        return None
+    screens = sum(1 for item in items if isinstance(item, dict) and item.get("origin") == "screen")
+    return len(items) - screens, screens
+
+
+def _generated_test_count(state: AppState) -> int | None:
+    """Number of test cases on the requirements (the screen checks are in addition)."""
+    counts = _test_case_counts(state)
+    return None if counts is None else counts[0]
 
 
 def _render_test_count_summary(state: AppState) -> None:
@@ -304,12 +313,20 @@ def _render_test_count_summary(state: AppState) -> None:
     requested = state.test_count
     mode = state.test_count_mode
     difference = generated - requested
+    screens = (_test_case_counts(state) or (0, 0))[1]
     with card("test-count"):
         st.markdown("#### Number of test cases")
-        requested_col, generated_col, difference_col = st.columns(3)
+        if screens:
+            # All the tests of the Excel: the ones on the requirements plus the screen checks.
+            requested_col, generated_col, difference_col, screens_col, total_col = st.columns(5)
+        else:
+            requested_col, generated_col, difference_col = st.columns(3)
         requested_col.metric(f"Requested ({'precise' if mode == 'preciso' else 'indicative'})", requested)
-        generated_col.metric("Generated", generated)
+        generated_col.metric("Generated (requirements)" if screens else "Generated", generated)
         difference_col.metric("Difference", f"{difference:+d}")
+        if screens:
+            screens_col.metric("Screen checks", screens)
+            total_col.metric("Total generated", generated + screens)
         if difference == 0:
             st.caption("The generated number matches the requested one.")
         elif mode == "preciso":
@@ -322,6 +339,12 @@ def _render_test_count_summary(state: AppState) -> None:
             st.caption(
                 "Indicative mode: the model decided how many test cases the requirements need; "
                 "the requested number was only a reference."
+            )
+        if screens:
+            st.caption(
+                f"Total generated: {generated + screens} = {generated} from the requirements + "
+                f"{screens} screen checks (Error Page, Thank You Page, screens). The screen checks "
+                "are in addition to the requested number. All of them are in the Excel."
             )
 
 

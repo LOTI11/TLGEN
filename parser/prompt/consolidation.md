@@ -24,7 +24,14 @@ QUANDO UNIRE
 
 4. Se la somiglianza è alta ma non sei sicuro che sia lo stesso requisito, NON unirli: inseriscili nel report con category possibile_duplicato.
 
-5. Un requisito compare al massimo in un gruppo di unione.
+5. Un requisito compare in UN SOLO gruppo di unione.
+
+6. Ogni gruppo mette insieme requisiti di documenti DIVERSI, con al massimo UN requisito per documento: due
+   requisiti dello stesso documento non vanno mai nello stesso gruppo, anche se sono simili. Un gruppo ha
+   quindi almeno due requisiti di due documenti diversi.
+
+7. Non fare gruppi per argomento: un gruppo contiene solo i requisiti che sono lo stesso requisito.
+   Requisiti di temi diversi (es. controlli diversi, servizi diversi) restano in gruppi diversi o non uniti.
 
 ==================================================
 COME UNIRE

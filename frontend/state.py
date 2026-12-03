@@ -46,6 +46,8 @@ class AppState:
     test_instructions: str = ""
     # Only the test case titles: no steps, no description (and no Test Boost).
     titles_only: bool = False
+    # One extra case per screen/variant of the UI designs, in addition to the requested number.
+    screen_checks: bool = False
     # Test Boost: complete the short cases to meet the step distribution (off by default).
     test_boost: bool = False
     # Pipeline progress, to be updated by the backend integration.

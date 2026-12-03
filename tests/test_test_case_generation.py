@@ -529,3 +529,246 @@ def test_default_run_is_unchanged_by_the_titles_only_option(tmp_path):
     model = FakeModel()
     report = _generate(tmp_path, model)
     assert "step" in model.kinds() and report.data["test_cases"][0]["steps"]
+
+
+# ------------------------------------------- verifiche delle schermate (UI)
+
+SCREEN_UI = {
+    "screens": [
+        {"screen_id": "S1", "name": "Riepilogo", "state": "default",
+         "requirement_source_ids": ["ONP-1 Cambio piano.md"],
+         "elements": [{"label": "Continua"}], "navigation": []},
+        {"screen_id": "S2", "name": "Operazione non riuscita", "state": "blocco FM1",
+         "requirement_source_ids": ["ONP-1 Cambio piano.md"], "elements": [{"label": "Torna alla Home"}]},
+        {"screen_id": "S3", "name": "Operazione non riuscita", "state": "blocco AAX",
+         "requirement_source_ids": ["ONP-1 Cambio piano.md"], "elements": [{"label": "Chiudi"}]},
+        {"screen_id": "S4", "name": "Operazione eseguita!", "state": "default",
+         "requirement_source_ids": ["ONP-1 Cambio piano.md"], "elements": []},
+    ],
+    "flows": [],
+}
+
+
+class ScreenModel(FakeModel):
+    """FakeModel that also answers the screen checks (one check per received screen ref)."""
+
+    def __init__(self, *args, skip=(), bad_refs=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.skip = set(skip)
+        self.bad_refs = bad_refs
+
+    def generate_json(self, prompt, **kwargs):
+        if "VERIFICA DELLE SCHERMATE" not in prompt:
+            return super().generate_json(prompt, **kwargs)
+        self.prompts.append(prompt)
+        screens = _section(prompt, "SCHERMATE DA VERIFICARE")
+        checks = []
+        for screen in screens:
+            if screen["ref"] in self.skip:
+                continue
+            name, state = screen["name"], screen.get("state")
+            if "non riuscita" in name:
+                title = f"Verifica Error Page {name} ({state})"
+            elif "eseguita" in name:
+                title = f"Verifica Thank You Page {name}"
+            else:
+                title = f"Verifica schermata {name}"
+            checks.append(
+                {"screen_ref": "U99" if self.bad_refs else screen["ref"], "test_case_title": title,
+                 "scenario_test_case": f"Verifica degli elementi di {name}",
+                 "covered_conditions": [e["label"] for e in screen.get("elements", [])] or ["titolo"]}
+            )
+        return LlmResult(json.dumps({"checks": checks}))
+
+    def kinds(self):
+        return [
+            "schermate" if "VERIFICA DELLE SCHERMATE" in p else "elenco" if "FASE 1 di 2" in p else "step"
+            for p in self.prompts
+        ]
+
+
+def _screens_run(tmp_path, model, ui=SCREEN_UI, titles_only=False, screen_checks=True, requirements=REQUIREMENTS):
+    return generate_test_list(
+        requirements, ui, INITIATIVE, model, None, "indicativo", titles_only=titles_only,
+        screen_checks=screen_checks, json_file=tmp_path / "t.json", prompt_dir=tmp_path / "p",
+        raw_dir=tmp_path / "r", partial_file=tmp_path / "x.json",
+    )
+
+
+def test_screen_checks_add_one_case_per_screen_variant_linked_to_the_document(tmp_path):
+    model = ScreenModel()
+    report = _screens_run(tmp_path, model)
+    cases = report.data["test_cases"]
+    screens = [c for c in cases if c.get("origin") == "screen"]
+    assert [c["test_case_title"] for c in screens] == [
+        "Verifica schermata Riepilogo",
+        "Verifica Error Page Operazione non riuscita (blocco FM1)",
+        "Verifica Error Page Operazione non riuscita (blocco AAX)",  # one case per variant
+        "Verifica Thank You Page Operazione eseguita!",
+    ]
+    assert "schermate" in model.kinds()
+    first = screens[0]
+    assert first["requirement_use_case"] == "ONP-1 Cambio piano"  # linked to the document
+    assert first["test_case_macro_funzionalita"] is None and first["id3"] == ""
+    assert first["initiative_id"] == "111" and first["epic_id"] == "onp-222"
+    assert first["test_type"] == "Funzionale" and first["steps"]  # the steps are generated as usual
+    assert screens[1]["screen"] == "Operazione non riuscita (blocco FM1)"
+    # the cases on the requirements are exactly the ones a run without the option makes
+    plain = _screens_run(tmp_path, ScreenModel(), screen_checks=False)
+    requirement_cases = [c["test_case_title"] for c in cases if c.get("origin") != "screen"]
+    assert requirement_cases == [c["test_case_title"] for c in plain.data["test_cases"]]
+    assert len(cases) == len(requirement_cases) + 4
+
+
+def test_a_screen_the_model_skips_gets_a_second_try_and_then_a_warning(tmp_path):
+    class SkipsOnce(ScreenModel):
+        calls = 0
+
+        def generate_json(self, prompt, **kwargs):
+            if "VERIFICA DELLE SCHERMATE" in prompt:
+                SkipsOnce.calls += 1
+                self.skip = {"U3"} if SkipsOnce.calls == 1 else set()  # answers it the second time
+            return super().generate_json(prompt, **kwargs)
+
+    report = _screens_run(tmp_path, SkipsOnce())
+    titles = [c["test_case_title"] for c in report.data["test_cases"] if c.get("origin") == "screen"]
+    assert len(titles) == 4 and any("AAX" in t for t in titles)  # one per variant, none lost
+    assert report.warnings == []
+
+    stubborn = _screens_run(tmp_path, ScreenModel(skip={"U3"}))  # never answers U3
+    titles = [c["test_case_title"] for c in stubborn.data["test_cases"] if c.get("origin") == "screen"]
+    assert len(titles) == 3
+    assert any("nessuna verifica per le schermate Operazione non riuscita (blocco AAX)" in w for w in stubborn.warnings)
+
+
+def test_the_screen_prompt_gets_the_known_titles_and_the_naming_standard(tmp_path):
+    model = ScreenModel()
+    _screens_run(tmp_path, model)
+    prompt = next(p for p in model.prompts if "VERIFICA DELLE SCHERMATE" in p)
+    assert "Verifica Error Page" in prompt and "Verifica Thank You Page" in prompt
+    known = prompt.split("CASI GIÀ INDIVIDUATI", 1)[1]
+    assert "- Selezione piano caso 1" in known  # titles of the cases already made, to avoid duplicates
+
+
+def test_a_failing_screen_request_does_not_lose_the_requirement_cases(tmp_path):
+    report = _screens_run(tmp_path, ScreenModel(bad_refs=True))
+    assert not any(c.get("origin") == "screen" for c in report.data["test_cases"])
+    assert len(report.data["test_cases"]) == 3
+    assert any("verifiche delle schermate non generate" in w for w in report.warnings)
+
+
+def test_no_screen_request_without_ui_or_without_the_option(tmp_path):
+    for kwargs in ({"ui": None}, {"screen_checks": False}):
+        model = ScreenModel()
+        report = _screens_run(tmp_path, model, **kwargs)
+        assert "schermate" not in model.kinds()
+        assert not any(c.get("origin") == "screen" for c in report.data["test_cases"])
+
+
+def test_screen_checks_work_with_titles_only(tmp_path):
+    model = ScreenModel()
+    report = _screens_run(tmp_path, model, titles_only=True)
+    cases = report.data["test_cases"]
+    assert "step" not in model.kinds()
+    assert sum(c.get("origin") == "screen" for c in cases) == 4
+    assert all(c["steps"] == [] and c["description_notes"] is None for c in cases)
+    assert all(isinstance(c, TestCase) for c in load_test_cases(tmp_path / "t.json"))
+
+
+# --------------------------------- casi univoci e copertura garantita in modalità Preciso
+
+SHARED_UI = {
+    "screens": [
+        {"screen_id": "S1", "name": "Riepilogo", "state": "default",
+         "requirement_source_ids": ["ONP-1 Cambio piano.md", "ONP-2 Disattiva.md"],
+         "elements": [{"label": "Continua"}]},
+        {"screen_id": "S2", "name": "Operazione non riuscita", "state": "blocco FM1",
+         "requirement_source_ids": ["ONP-1 Cambio piano.md", "ONP-2 Disattiva.md"],
+         "elements": [{"label": "Torna alla Home"}]},
+        {"screen_id": "S3", "name": "Operazione eseguita!", "state": "default",
+         "requirement_source_ids": ["ONP-2 Disattiva.md"], "elements": []},
+    ],
+    "flows": [],
+}
+
+
+def test_a_screen_linked_to_several_documents_is_checked_only_once(tmp_path):
+    model = ScreenModel()
+    report = _screens_run(tmp_path, model, ui=SHARED_UI)
+    screens = [c for c in report.data["test_cases"] if c.get("origin") == "screen"]
+    titles = [c["test_case_title"] for c in screens]
+    assert len(titles) == 3 and len(set(titles)) == 3  # not 5: S1 and S2 are not rewritten
+    by_document = {}
+    for case in screens:
+        by_document.setdefault(case["requirement_use_case"], []).append(case["screen"])
+    assert by_document == {
+        "ONP-1 Cambio piano": ["Riepilogo", "Operazione non riuscita (blocco FM1)"],
+        "ONP-2 Disattiva": ["Operazione eseguita!"],  # only the screen the first document did not have
+    }
+    asked = [_section(p, "SCHERMATE DA VERIFICARE") for p in model.prompts if "VERIFICA DELLE SCHERMATE" in p]
+    assert [len(a) for a in asked] == [2, 1]
+
+
+def test_a_case_with_the_same_title_is_not_written_again_for_another_document(tmp_path):
+    class SameTitle(FakeModel):
+        def generate_json(self, prompt, **kwargs):
+            result = super().generate_json(prompt, **kwargs)
+            if "FASE 1 di 2" not in prompt:
+                return result
+            data = json.loads(result.text)
+            data["test_cases"][0]["test_case_title"] = "Verifica Comune: Annulla!"  # same in every story
+            return LlmResult(json.dumps(data))
+
+    report = _generate(tmp_path, SameTitle())
+    titles = [generation.normalize_title(c["test_case_title"]) for c in report.data["test_cases"]]
+    assert len(titles) == len(set(titles))
+    assert titles.count("verifica comune annulla") == 1
+    assert any("1 casi con titolo identico" in w for w in report.warnings)
+
+
+def test_precise_mode_covers_every_requirement_when_the_number_allows_it(tmp_path):
+    model = FakeModel(cases_per_requirement=2)
+    model.skip_refs = {"R2"}  # the first answer leaves "Riepilogo piano" without cases
+    report = _generate(tmp_path, model, target=12, mode="preciso")
+    covered = {c["test_case_macro_funzionalita"] for c in report.data["test_cases"]}
+    assert {"Selezione piano", "Riepilogo piano", "Disattivazione"} <= covered
+    assert not any("nessun caso di test" in w for w in report.warnings)
+    assert model.kinds().count("elenco") == 3  # one extra request, only for the uncovered requirement
+    assert "REQUISITI DELLA USER STORY" in model.prompts[1]
+
+
+def test_precise_mode_does_not_force_coverage_when_the_number_is_too_small(tmp_path):
+    model = FakeModel(cases_per_requirement=1)
+    model.skip_refs = {"R2"}
+    report = _generate(tmp_path, model, target=2, mode="preciso")  # one case per story: cannot cover all
+    assert model.kinds().count("elenco") == 2  # no extra request
+    assert any("nessun caso di test per il requisito" in w for w in report.warnings)
+
+
+def test_indicative_mode_keeps_its_own_coverage_request(tmp_path):
+    model = FakeModel(cases_per_requirement=1)
+    model.skip_refs = {"R2"}
+    report = _generate(tmp_path, model)  # indicative
+    assert not any("nessun caso di test" in w for w in report.warnings)
+    assert model.kinds().count("elenco") == 3
+
+
+def test_trim_to_target_removes_the_excess_from_the_most_repeated_requirement():
+    from models.llm_schemas import CaseKind, OutlineCase
+
+    def case(n):
+        return OutlineCase(requirement_ref="R1", test_case_title=f"c{n}", scenario_test_case="s",
+                           test_type=CaseKind.FUNZIONALE, covered_conditions=[])
+
+    outline = [(0, case(i)) for i in range(5)] + [(1, case(10)), (2, case(11))]
+    trimmed = generation.trim_to_target(outline, 4)
+    counts = {i: sum(1 for idx, _ in trimmed if idx == i) for i in (0, 1, 2)}
+    assert len(trimmed) == 4 and counts == {0: 2, 1: 1, 2: 1}
+    assert [c.test_case_title for i, c in trimmed if i == 0] == ["c0", "c1"]  # the first ones stay
+    # coverage wins over the number: it never takes the last case of a requirement
+    assert len(generation.trim_to_target(outline, 2)) == 3
+    assert generation.trim_to_target(outline, 99) == outline
+
+
+def test_normalize_title_ignores_case_accents_and_punctuation():
+    assert generation.normalize_title("Verifica  Error-Page: Più dettagli!") == "verifica error page piu dettagli"

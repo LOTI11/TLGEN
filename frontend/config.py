@@ -28,6 +28,11 @@ TITLES_ONLY_HELP = (
     "Genera solo i titoli dei casi di test: niente step e niente descrizione (le note restano "
     "vuote). Più veloce e molto più economico. Test Boost non si applica."
 )
+SCREEN_CHECKS_HELP = (
+    "Aggiunge un caso di verifica per ogni schermata (e variante di stato) dei design UI, "
+    "oltre al numero di test indicato: Error Page, Thank You Page o schermata. "
+    "Al massimo uno per schermata. Richiede i design UI."
+)
 TEST_INSTRUCTIONS_PLACEHOLDER = (
     "Es.: dai priorità ai casi negativi; un test per ogni stato del pagamento; "
     "verifica sempre i messaggi di errore."

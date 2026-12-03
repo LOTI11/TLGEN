@@ -237,7 +237,7 @@ def _stage_fingerprints(state: AppState) -> dict[str, str]:
         "test_cases": [
             initiative.name, initiative.id, initiative.epic, initiative.requirement_id,
             str(state.test_count), state.test_count_mode, state.test_instructions,
-            str(state.titles_only),
+            str(state.titles_only), str(state.screen_checks),
         ],
     }
     fingerprints: dict[str, str] = {}
@@ -570,6 +570,7 @@ def _work_generate_test_cases(state: AppState, report: Callable[[str], None]) ->
         on_status=report,
         instructions=state.test_instructions,
         titles_only=state.titles_only,
+        screen_checks=state.screen_checks and bool(state.ui_spec_json),
     )
     state.test_cases_json = result.text
     if result.warnings:
@@ -579,6 +580,8 @@ def _work_generate_test_cases(state: AppState, report: Callable[[str], None]) ->
         )
     cases = result.data["test_cases"]
     steps = sum(len(c["steps"]) for c in cases)
+    screens = sum(1 for c in cases if c.get("origin") == "screen")
+    extra = [f"{screens} screen checks"] if screens else []
     failed = (
         [f"{len(result.failed_stories)} user stories NOT generated (see the warnings)"]
         if result.failed_stories
@@ -586,7 +589,8 @@ def _work_generate_test_cases(state: AppState, report: Callable[[str], None]) ->
     )
     return " · ".join(
         [
-            f"{len(cases)} test cases",
+            f"{len(cases) - screens} test cases",
+            *extra,
             "titles only (no steps)" if state.titles_only else f"{steps} steps",
             f"{result.stories} user stories",
             *failed,

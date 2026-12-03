@@ -34,6 +34,7 @@ UI_PROMPT_FINAL = FINAL_PROMPT_DIR / "finalUi.md"
 # Casi di test in due fasi: elenco dei casi per user story, poi step a gruppi di casi.
 OUTLINE_PROMPT_TEMPLATE = PROMPT_DIR / "testCaseOutline.md"
 TEST_CASES_PROMPT_TEMPLATE = PROMPT_DIR / "testCaseGenerator.md"
+SCREEN_CHECKS_PROMPT_TEMPLATE = PROMPT_DIR / "testCaseScreens.md"
 TEST_CASES_PROMPT_DIR = FINAL_PROMPT_DIR / "testCases"
 
 _PLACEHOLDER = re.compile(r"\{\{([A-Z_]+)\}\}")
@@ -214,14 +215,25 @@ def build_consolidation_prompt(
     requirements: Sequence[Mapping[str, Any]],
     template_file: Path = CONSOLIDATION_PROMPT_TEMPLATE,
     output_file: Path | None = CONSOLIDATION_PROMPT_FINAL,
+    corrections: Sequence[str] = (),
 ) -> str:
-    """Prompt di consolidamento: template + requisiti (``requirements`` con il campo ``ref``)."""
+    """Prompt di consolidamento: template + requisiti (``requirements`` con il campo ``ref``).
+
+    ``corrections`` elenca le regole non rispettate da un tentativo precedente.
+    """
     if not requirements:
         raise PromptBuildError("Nessun requisito da consolidare.")
     template = _render(template_file, "Template del prompt di consolidamento")
-    return _merge_and_save(
-        template, _section("REQUISITI ESTRATTI", compact_json(list(requirements))), output_file
-    )
+    sections = [_section("REQUISITI ESTRATTI", compact_json(list(requirements)))]
+    if corrections:
+        sections.append(
+            _section(
+                "CORREZIONI RICHIESTE",
+                "Un tentativo precedente non rispettava queste regole. Correggile e restituisci "
+                "di nuovo l'intera risposta:\n" + "\n".join(f"- {c}" for c in corrections),
+            )
+        )
+    return _merge_and_save(template, "\n".join(sections), output_file)
 
 
 def build_ui_prompt(
@@ -294,6 +306,32 @@ def build_outline_prompt(
     sections.append(
         _section(
             "CASI GIÀ INDIVIDUATI (altre user story)",
+            "\n".join(f"- {title}" for title in known_titles) or "Nessuno.",
+        )
+    )
+    if section := _instructions_section(instructions):
+        sections.append(section)
+    return _merge_and_save(template, "\n".join(sections), output_file)
+
+
+def build_screen_checks_prompt(
+    screens: Sequence[Mapping[str, Any]],
+    flows: Sequence[Mapping[str, Any]],
+    known_titles: Sequence[str],
+    template_file: Path = SCREEN_CHECKS_PROMPT_TEMPLATE,
+    output_file: Path | None = None,
+    instructions: str = "",
+) -> str:
+    """Verifica delle schermate: ``screens`` con il campo ``ref`` (U1, U2, ...) di una user story."""
+    if not screens:
+        raise PromptBuildError("Nessuna schermata da verificare.")
+    template = _render(template_file, "Template del prompt di verifica delle schermate")
+    sections = [_section("SCHERMATE DA VERIFICARE", compact_json(list(screens)))]
+    if flows:
+        sections.append(_section("FLUSSI", compact_json(list(flows))))
+    sections.append(
+        _section(
+            "CASI GIÀ INDIVIDUATI",
             "\n".join(f"- {title}" for title in known_titles) or "Nessuno.",
         )
     )

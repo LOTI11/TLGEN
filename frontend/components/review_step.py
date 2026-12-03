@@ -22,10 +22,15 @@ def render_review_step(state: AppState) -> None:
 
     with card("review-test-data"):
         st.markdown("#### Test Data")
-        count_col, mode_col, titles_col, boost_col = st.columns(4)
+        count_col, mode_col, titles_col, screens_col, boost_col = st.columns(5)
         labeled_value(count_col, "Numero di test necessari", str(state.test_count))
         labeled_value(mode_col, "Come usare il numero", state.test_count_mode.capitalize())
         labeled_value(titles_col, "Solo titoli (senza step)", "Attivo" if state.titles_only else "Disattivo")
+        labeled_value(
+            screens_col,
+            "Verifiche schermate (oltre il numero)",
+            "Attivo" if state.screen_checks and state.uploaded_ui else "Disattivo",
+        )
         labeled_value(
             boost_col,
             "Test Boost",

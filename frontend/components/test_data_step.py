@@ -6,6 +6,7 @@ from frontend.config import (
     TEST_BOOST_HELP,
     TEST_COUNT_MODE_HELP,
     TEST_COUNT_MODES,
+    SCREEN_CHECKS_HELP,
     TITLES_ONLY_HELP,
     TEST_INSTRUCTIONS_HELP,
     TEST_INSTRUCTIONS_MAX_CHARS,
@@ -53,6 +54,17 @@ def render_test_data_card(state: AppState) -> None:
             help="Only the test case titles: no steps and no description.",
         )
         st.caption(TITLES_ONLY_HELP)
+        has_designs = bool(state.uploaded_ui)
+        state.screen_checks = st.toggle(
+            "Add screen checks (in addition to the number)",
+            value=state.screen_checks and has_designs,
+            key="screen_checks_input",
+            disabled=not has_designs,
+            help="Needs UI designs: upload them in the Documents step."
+            if not has_designs
+            else "One extra case per screen or variant of the UI designs.",
+        )
+        st.caption(SCREEN_CHECKS_HELP)
         state.test_boost = st.toggle(
             "Test Boost",
             value=state.test_boost,

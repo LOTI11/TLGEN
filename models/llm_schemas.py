@@ -146,3 +146,19 @@ class ExtractedRequirement(BaseModel):
 class RequirementsResponse(BaseModel):
     source_files: list[SourceFileEntry]
     requirements: list[ExtractedRequirement]
+
+
+# ------------------------------------------- verifiche delle schermate (UI)
+
+
+class ScreenCheck(BaseModel):
+    """Un caso di verifica di una schermata (o di una sua variante di stato) del design."""
+
+    screen_ref: str  # riferimento della schermata nel prompt, es. "U2"
+    test_case_title: str
+    scenario_test_case: str
+    covered_conditions: list[str]  # cosa si verifica: testi, etichette, CTA, messaggi, navigazione
+
+
+class ScreenChecksResponse(BaseModel):
+    checks: list[ScreenCheck]

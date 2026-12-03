@@ -436,3 +436,57 @@ def test_review_shows_the_titles_only_choice():
     assert not at.exception
     values = [m.value for m in at.markdown]
     assert any("Solo titoli" in v for v in values) or any("Solo titoli" in c.value for c in at.caption)
+
+
+# ------------------------------------------------------------ screen checks UI
+
+
+def test_screen_checks_toggle_needs_ui_designs():
+    at = _app()
+    state = at.session_state[STATE_KEY]
+    state.uploaded_documents["a.md"] = b"# A"
+    state.step = 1
+    at.run()
+    assert at.toggle(key="screen_checks_input").disabled  # no UI designs uploaded
+    state.uploaded_ui["home.png"] = b"png"
+    at.run()
+    assert not at.toggle(key="screen_checks_input").disabled
+    at.toggle(key="screen_checks_input").set_value(True).run()
+    assert state.screen_checks is True
+
+
+def test_screen_checks_are_part_of_the_test_cases_fingerprint():
+    state = _state()
+    before = actions._stage_fingerprints(state)
+    state.screen_checks = True
+    after = actions._stage_fingerprints(state)
+    assert before["requirements"] == after["requirements"]
+    assert before["test_cases"] != after["test_cases"]
+
+
+def test_the_count_summary_shows_the_requirement_cases_the_screen_checks_and_the_total():
+    at = _app()
+    state = at.session_state[STATE_KEY]
+    state.step = len(STEPS) - 1
+    state.test_count = 3
+    state.stage_status = {key: STAGE_DONE for key, _, _ in PIPELINE_STAGES}
+    state.test_cases_json = json.dumps(
+        {"test_cases": [{}, {}, {}, {"origin": "screen"}, {"origin": "screen"}]}
+    )
+    at.run()
+    assert not at.exception
+    metrics = {m.label: m.value for m in at.metric}
+    assert metrics["Generated (requirements)"] == "3" and metrics["Difference"] == "+0"  # not 5 / +2
+    assert metrics["Screen checks"] == "2" and metrics["Total generated"] == "5"  # what the Excel holds
+    assert any("Total generated: 5 = 3 from the requirements + 2 screen checks" in c.value for c in at.caption)
+
+
+def test_without_screen_checks_the_summary_keeps_its_three_numbers():
+    at = _app()
+    state = at.session_state[STATE_KEY]
+    state.step = len(STEPS) - 1
+    state.test_count = 3
+    state.stage_status = {key: STAGE_DONE for key, _, _ in PIPELINE_STAGES}
+    state.test_cases_json = json.dumps({"test_cases": [{}, {}, {}]})
+    at.run()
+    assert {m.label for m in at.metric} == {"Requested (indicative)", "Generated", "Difference"}

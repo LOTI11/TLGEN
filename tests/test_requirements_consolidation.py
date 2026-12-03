@@ -129,11 +129,98 @@ def test_invalid_groups_are_rejected(refs):
         check_groups(response, 3)
 
 
-def test_requirement_in_two_groups_is_rejected():
-    group = {"requirement_refs": ["R1", "R2"], "merged": _merged(), "reason": "r"}
-    other = {"requirement_refs": ["R2", "R3"], "merged": _merged(), "reason": "r"}
-    with pytest.raises(JsonGenerationError, match="più unioni"):
-        check_groups(_response([group, other]), 3)
+def test_unknown_refs_and_tiny_groups_are_still_rejected():
+    with pytest.raises(JsonGenerationError, match="inesistenti"):
+        check_groups(_response([{"requirement_refs": ["R1", "R9"], "merged": _merged(), "reason": "r"}]), 3)
+    with pytest.raises(JsonGenerationError, match="almeno due"):
+        check_groups(_response([{"requirement_refs": ["R1"], "merged": _merged(), "reason": "r"}]), 3)
+
+
+def _group(refs, title="T"):
+    return {"requirement_refs": refs, "merged": _merged(title), "reason": "r"}
+
+
+def test_find_violations_flags_same_document_repeats_and_shared_requirements():
+    from services.requirements_consolidation import find_violations
+
+    reqs = [
+        _req("a.md", "R1"), _req("b.pdf", "R2"), _req("c.docx", "R3"), _req("c.docx", "R4"),
+        _req("a.md", "R5"), _req("b.pdf", "R6"), _req("a.md", "R7"),
+    ]
+    valid = _group(["R1", "R2"], "valido")  # one requirement per document
+    same_doc = _group(["R3", "R4"], "stesso documento")  # both from c.docx
+    repeated = _group(["R5", "R7", "R6"], "ripetuto")  # R5 and R7 are both from a.md
+    first_shared, second_shared = _group(["R2", "R3"], "x"), _group(["R3", "R1"], "y")  # R3 twice
+    assert find_violations(_response([valid]), reqs) == {}
+    problems = find_violations(_response([valid, same_doc, repeated]), reqs)
+    assert sorted(problems) == [1, 2]
+    assert "stesso documento" in problems[1][0] and "R3, R4" not in problems[1][0]
+    assert "R5, R7" in problems[2][0] and "al massimo uno per documento" in problems[2][0]
+    shared = find_violations(_response([first_shared, second_shared]), reqs)
+    assert sorted(shared) == [0, 1] and "R3" in shared[0][0] and "un solo gruppo" in shared[0][0]
+
+
+class _SequenceLlm:
+    """Answers with the given payloads in order and records the prompts."""
+
+    def __init__(self, *payloads):
+        self.payloads = list(payloads)
+        self.prompts = []
+
+    def generate_json(self, prompt, **kwargs):
+        self.prompts.append(prompt)
+        return LlmResult(json.dumps(self.payloads.pop(0)), prompt_tokens=10, output_tokens=5)
+
+
+def _consolidate(tmp_path, llm, requirements):
+    return consolidate_requirements(
+        {"source_files": [], "requirements": requirements}, llm, raw_file=tmp_path / "raw.txt",
+        json_file=tmp_path / "req.json", pre_file=tmp_path / "pre.json", prompt_file=tmp_path / "prompt.md",
+    )
+
+
+_FOUR = lambda: [_req("a.md", "A"), _req("b.pdf", "B"), _req("c.docx", "C"), _req("c.docx", "D")]  # noqa: E731
+
+
+def test_valid_groups_need_a_single_request(tmp_path):
+    llm = _SequenceLlm({"merges": [_group(["R1", "R2"], "Uno")], "report": []})
+    result = _consolidate(tmp_path, llm, _FOUR())
+    assert len(llm.prompts) == 1 and "CORREZIONI RICHIESTE" not in llm.prompts[0]
+    assert [r["title"] for r in result.data["requirements"]] == ["Uno", "C", "D"]
+
+
+def test_groups_that_break_the_rules_are_corrected_by_a_second_request(tmp_path):
+    bad = {"merges": [_group(["R1", "R2"], "Uno"), _group(["R2", "R3"], "Due")], "report": []}  # R2 twice
+    good = {"merges": [_group(["R1", "R2", "R3"], "Tutti")], "report": []}
+    llm = _SequenceLlm(bad, good)
+    result = _consolidate(tmp_path, llm, _FOUR())
+    assert len(llm.prompts) == 2
+    assert "CORREZIONI RICHIESTE" in llm.prompts[1] and "R2" in llm.prompts[1].split("CORREZIONI RICHIESTE")[1]
+    assert [r["title"] for r in result.data["requirements"]] == ["Tutti", "D"]
+    assert not [i for i in result.report if i["category"] == "possibile_duplicato"]
+    assert result.usage.count("tokens:") == 2  # both requests are counted
+
+
+def test_groups_still_wrong_after_the_correction_are_not_applied_and_are_reported(tmp_path):
+    answer = {
+        "merges": [_group(["R1", "R2"], "Valido"), _group(["R3", "R4"], "Stesso documento")],
+        "report": [],
+    }
+    llm = _SequenceLlm(answer, answer)  # the model does not fix it
+    result = _consolidate(tmp_path, llm, _FOUR())
+    titles = [r["title"] for r in result.data["requirements"]]
+    assert titles == ["Valido", "C", "D"]  # the valid group applied; C and D stay distinct, none lost
+    item = next(i for i in result.report if i["category"] == "possibile_duplicato")
+    assert item["requirement"] == "Stesso documento" and item["sources"] == ["c.docx"]
+    assert item["decision"].startswith("Requisiti non uniti") and "stesso documento" in item["reason"]
+
+
+def test_a_failing_correction_keeps_the_first_answer_without_its_invalid_groups(tmp_path):
+    bad = {"merges": [_group(["R3", "R4"], "Stesso documento")], "report": []}
+    llm = _SequenceLlm(bad, {"not": "valid"}, {"not": "valid"})  # the correction request fails twice
+    result = _consolidate(tmp_path, llm, _FOUR())
+    assert [r["title"] for r in result.data["requirements"]] == ["A", "B", "C", "D"]
+    assert any(i["category"] == "possibile_duplicato" for i in result.report)
 
 
 # ----------------------------------------------------------- servizio completo
