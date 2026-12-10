@@ -34,8 +34,32 @@ class OutlineCase(BaseModel):
     covered_conditions: list[str]  # condizioni verificate (acceptance criteria, regole, stati)
 
 
+class RemovedCase(BaseModel):
+    """Caso da togliere dalla test list perché un'istruzione dell'utente lo chiede."""
+
+    case_ref: str  # riferimento del caso nel prompt, es. "T3"
+    reason: str  # istruzione che lo richiede
+
+
+class InstructionActionsResponse(BaseModel):
+    """Casi da aggiungere o togliere per applicare le istruzioni dell'utente."""
+
+    add: list[OutlineCase]  # requirement_ref non si usa: i casi non derivano da un requisito
+    remove: list[RemovedCase]
+    notes: list[str]  # istruzioni di aggiunta/rimozione riconosciute e come sono state applicate
+
+
+class NotCoveredRequirement(BaseModel):
+    """Requisito per cui il modello non ha generato nessun caso, con il motivo."""
+
+    requirement_ref: str  # riferimento del requisito nel prompt, es. "R2"
+    reason: str  # perché non è coperto (es. descrizione troppo generica, criteri mancanti)
+    suggestion: str  # cosa può fare l'utente per renderlo coprabile
+
+
 class OutlineResponse(BaseModel):
     test_cases: list[OutlineCase]
+    not_covered: list[NotCoveredRequirement]  # [] se ogni requisito ha almeno un caso
 
 
 # --------------------------------------------------------------- fase B: step
@@ -96,8 +120,11 @@ class ReportEntry(BaseModel):
     sources: list[str]
     primary_value: str
     other_value: str
+    primary_source: str  # documento della fonte prioritaria (valore mantenuto); "" se non applicabile
+    other_source: str  # documento della fonte con il valore scartato o contestato
     decision: str
     reason: str
+    suggestion: str  # cosa può fare l'utente per risolvere ("" se nulla)
 
 
 class ConsolidationResponse(BaseModel):
@@ -162,3 +189,47 @@ class ScreenCheck(BaseModel):
 
 class ScreenChecksResponse(BaseModel):
     checks: list[ScreenCheck]
+
+
+# ----------------------------------------- verifica delle istruzioni dell'utente
+
+
+class InstructionCheckKind(str, Enum):
+    """Come si verifica una voce: con un controllo del codice o con la valutazione del modello."""
+
+    TITOLO_LUNGHEZZA_MIN = "titolo_lunghezza_min"
+    TITOLO_LUNGHEZZA_MAX = "titolo_lunghezza_max"
+    CASI_AGGIUNTI = "casi_aggiunti"
+    CASI_RIMOSSI = "casi_rimossi"
+    ALTRO = "altro"
+
+
+class InstructionItem(BaseModel):
+    """Una richiesta singola estratta dalle istruzioni dell'utente."""
+
+    id: str
+    text: str
+    kind: InstructionCheckKind
+    value: Optional[int]  # numero indicato dall'utente per quel controllo (null se non c'è)
+
+
+class InstructionItemsResponse(BaseModel):
+    items: list[InstructionItem]
+
+
+class InstructionVerdictStatus(str, Enum):
+    RISPETTATA = "rispettata"
+    PARZIALE = "parziale"
+    NON_RISPETTATA = "non_rispettata"
+    NON_VERIFICATA = "non_verificata"
+
+
+class InstructionVerdict(BaseModel):
+    id: str
+    status: InstructionVerdictStatus
+    evidence: str
+    suggestion: str
+
+
+class InstructionJudgeResponse(BaseModel):
+    verdicts: list[InstructionVerdict]

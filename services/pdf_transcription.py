@@ -69,12 +69,12 @@ def transcribe_pdf(
         whole = len(pages) == total
         content = document.content if whole else _page_subset(reader, pages)
         if on_status and not whole:
-            on_status(f"Transcribing {document.name}: pages {pages[0] + 1}-{pages[-1] + 1}…")
+            on_status(f"Trascrizione di {document.name}: pagine {pages[0] + 1}-{pages[-1] + 1}…")
         return _transcribe_chunk(document.name, content, llm, on_status)
 
     def split(first: int, second: int) -> None:
         if on_status:
-            on_status(f"{document.name}: response too long, splitting {first} + {second} pages…")
+            on_status(f"{document.name}: risposta troppo lunga, divisione in {first} + {second} pagine…")
 
     text = "\n\n".join(
         part for part in split_on_truncation(list(range(total)), run, on_split=split) if part
@@ -107,14 +107,14 @@ def make_pdf_reader(
         cached = doc_cache.get(_CACHE_NAMESPACE, key)
         if cached:
             if on_status:
-                on_status(f"Transcription of {document.name} reused from the cache")
+                on_status(f"Trascrizione di {document.name} riutilizzata dalla cache")
             return cached
         try:
             with lock:
                 if not client:
                     client.append(llm_factory())
             if on_status:
-                on_status(f"Transcribing {document.name} with Gemini…")
+                on_status(f"Trascrizione di {document.name} con Gemini…")
             text = transcribe_pdf(document, client[0], on_status)
             doc_cache.put(_CACHE_NAMESPACE, key, text)
             return text

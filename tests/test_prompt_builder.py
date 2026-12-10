@@ -84,32 +84,33 @@ def test_requirements_structure_has_user_requirement_id():
 
 def test_outline_template_has_both_mode_blocks():
     text = OUTLINE_PROMPT_TEMPLATE.read_text(encoding="utf-8")
-    for mode in ("indicativo", "preciso"):
+    for mode in ("libero", "obiettivo"):
         assert "{{#MODALITA %s}}" % mode in text
-    assert "MODALITÀ: INDICATIVO" in text
-    assert "MODALITÀ: PRECISO" in text
+    assert "MODALITÀ: NUMERO LIBERO" in text
+    assert "MODALITÀ: NUMERO DESIDERATO" in text
 
 
-def test_indicative_outline_has_only_the_impartial_rules():
+def test_free_outline_has_only_the_impartial_rules():
     prompt = _outline(target=None)
-    assert "MODALITÀ: INDICATIVO" in prompt
-    assert "MODALITÀ: PRECISO" not in prompt
+    assert "MODALITÀ: NUMERO LIBERO" in prompt
+    assert "MODALITÀ: NUMERO DESIDERATO" not in prompt
     assert "NUMERO_CASI_TEST: null" in prompt
-    assert 'MODALITA_NUMERO_CASI_TEST: "indicativo"' in prompt
+    assert 'MODALITA_NUMERO_CASI_TEST: "libero"' in prompt
 
 
-def test_precise_outline_has_the_story_target_as_a_number():
+def test_target_outline_has_the_story_target_as_a_number_and_puts_coverage_first():
     prompt = _outline(target=7)
-    assert "MODALITÀ: PRECISO" in prompt
-    assert "MODALITÀ: INDICATIVO" not in prompt
+    assert "MODALITÀ: NUMERO DESIDERATO" in prompt
+    assert "MODALITÀ: NUMERO LIBERO" not in prompt
     assert "NUMERO_CASI_TEST: 7" in prompt
     assert '"7"' not in prompt
-    assert 'MODALITA_NUMERO_CASI_TEST: "preciso"' in prompt
+    assert 'MODALITA_NUMERO_CASI_TEST: "obiettivo"' in prompt
+    assert "la copertura dei requisiti ha sempre la precedenza" in prompt
 
 
 @pytest.mark.parametrize("target", [0, -3])
-def test_outline_without_a_positive_target_is_indicative(target):
-    assert "MODALITÀ: INDICATIVO" in _outline(target=target)
+def test_outline_without_a_positive_target_is_free(target):
+    assert "MODALITÀ: NUMERO LIBERO" in _outline(target=target)
 
 
 def test_outline_contains_requirements_and_known_titles():
@@ -208,15 +209,35 @@ def test_test_case_model_accepts_the_extra_epic_id_field():
 # ------------------------------------------- istruzioni dell'utente sull'impostazione dei test
 
 
-def test_user_instructions_are_added_as_a_lower_priority_section_in_both_phases():
+def test_user_instructions_are_added_as_a_binding_section_in_both_phases():
     requirements = [{"ref": "R1", "title": "T"}]
     cases = [{"case_ref": "C1"}]
     outline = build_outline_prompt(requirements, None, [], None, output_file=None, instructions="Più casi negativi")
     detail = build_detail_prompt(cases, requirements, None, output_file=None, instructions="Più casi negativi")
     for prompt in (outline, detail):
-        assert "ISTRUZIONI DELL'UTENTE SULL'IMPOSTAZIONE DEI TEST" in prompt
+        assert "ISTRUZIONI DELL'UTENTE (DA APPLICARE)" in prompt
         assert "Più casi negativi" in prompt
-        assert "priorità INFERIORE" in prompt
+        assert "VINCOLANTI" in prompt
+        assert "priorità INFERIORE" not in prompt  # no longer a hint the model may ignore
+        assert "AGGIUNGERE o RIMUOVERE casi" in prompt  # handled by a separate pass
+
+
+def test_instruction_actions_prompt_has_the_instructions_and_the_existing_cases():
+    from services.prompt_builder import build_instruction_actions_prompt
+
+    prompt = build_instruction_actions_prompt(
+        "Aggiungi 5 casi dummy", [{"ref": "T1", "test_case_title": "Annulla pagamento"}], output_file=None
+    )
+    assert "PASSAGGIO ISTRUZIONI DI AGGIUNTA E RIMOZIONE" in prompt
+    assert "Aggiungi 5 casi dummy" in prompt
+    assert "Annulla pagamento" in prompt and "CASI ESISTENTI" in prompt
+
+
+def test_instruction_actions_prompt_needs_instructions():
+    from services.prompt_builder import PromptBuildError, build_instruction_actions_prompt
+
+    with pytest.raises(PromptBuildError):
+        build_instruction_actions_prompt("  ", [], output_file=None)
 
 
 def test_empty_instructions_leave_the_prompts_unchanged():

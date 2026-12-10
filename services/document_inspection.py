@@ -53,13 +53,13 @@ class DocumentInspection:
         """Riga breve: «12.345 caratteri · 5 pagine · 3 immagini»."""
         parts = []
         if self.error is None:
-            parts.append(f"{self.characters:,} characters".replace(",", "."))
+            parts.append(f"{self.characters:,} caratteri".replace(",", "."))
             if self.pages is not None:
-                parts.append(f"{self.pages} page{'s' if self.pages != 1 else ''}")
+                parts.append(f"{self.pages} {'pagina' if self.pages == 1 else 'pagine'}")
             if self.sheets is not None:
-                parts.append(f"{self.sheets} sheet{'s' if self.sheets != 1 else ''}")
+                parts.append(f"{self.sheets} {'foglio' if self.sheets == 1 else 'fogli'}")
             if self.images:
-                parts.append(f"{self.images} image{'s' if self.images != 1 else ''}")
+                parts.append(f"{self.images} {'immagine' if self.images == 1 else 'immagini'}")
         return " · ".join(parts)
 
 
@@ -106,12 +106,12 @@ def _inspect_pdf(name: str, content: bytes) -> DocumentInspection:
     warnings = []
     if sample and characters / sample < _SCANNED_CHARS_PER_PAGE:
         warnings.append(
-            "Little selectable text: it looks scanned. Gemini will read the pages as images."
+            "Poco testo selezionabile: sembra scansionato. Gemini leggerà le pagine come immagini."
         )
     elif images:
-        warnings.append("Contains images: Gemini will read them together with the text.")
+        warnings.append("Contiene immagini: Gemini le leggerà insieme al testo.")
     if total > sample:
-        warnings.append(f"Long document: only the first {sample} pages were examined here.")
+        warnings.append(f"Documento lungo: qui sono state esaminate solo le prime {sample} pagine.")
     return DocumentInspection(name, characters, total, images, warnings=tuple(warnings))
 
 
@@ -119,9 +119,9 @@ def _inspect_office(name: str, content: OfficeContent) -> DocumentInspection:
     plain = content.plain_text
     warnings = list(_office_warnings(content))
     if not plain.strip() and not content.images:
-        return DocumentInspection(name, 0, sheets=content.sheets, error="No data found in the file.")
+        return DocumentInspection(name, 0, sheets=content.sheets, error="Nessun dato trovato nel file.")
     if looks_like_empty_template(plain):
-        warnings.insert(0, "It looks like an empty template (instructions, no content).")
+        warnings.insert(0, "Sembra un template vuoto (istruzioni, nessun contenuto).")
     return DocumentInspection(
         name, len(plain), images=len(content.images), sheets=content.sheets, warnings=tuple(warnings)
     )
@@ -131,8 +131,8 @@ def _office_warnings(content: OfficeContent) -> list[str]:
     warnings = []
     if content.images:
         warnings.append(
-            f"{len(content.images)} image(s) will be described by Gemini "
-            f"(at most {MAX_IMAGES_PER_DOCUMENT} per document)."
+            f"{len(content.images)} {'immagine verrà descritta' if len(content.images) == 1 else 'immagini verranno descritte'} da Gemini "
+            f"(al massimo {MAX_IMAGES_PER_DOCUMENT} per documento)."
         )
     warnings.extend(content.notes)
     return warnings
@@ -150,10 +150,10 @@ def inspect_document(name: str, content: bytes) -> DocumentInspection:
             return _inspect_office(name, read_xlsx_content(content))
         text = content.decode("utf-8-sig")
     except Exception as exc:  # file corrotto, cifrato, encoding errato, ...
-        return DocumentInspection(name, error=f"Cannot be read ({type(exc).__name__}).")
+        return DocumentInspection(name, error=f"Non leggibile ({type(exc).__name__}).")
     if not text.strip():
-        return DocumentInspection(name, error="The file is empty.")
-    warnings = ("It looks like an empty template (instructions, no content).",) if (
+        return DocumentInspection(name, error="Il file è vuoto.")
+    warnings = ("Sembra un template vuoto (istruzioni, nessun contenuto).",) if (
         looks_like_empty_template(text)
     ) else ()
     return DocumentInspection(name, len(text), warnings=warnings)

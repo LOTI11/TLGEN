@@ -97,9 +97,35 @@ class FakeModel:
         self.truncate_detail_over = None  # truncate detail requests with more cases than this
         self.bad_steps_times = 0  # first N detail answers have an internal reference
         self.skip_refs: set[str] = set()  # requirement refs left without cases (first time)
+        self.explain_skipped = False  # the model says why it left them without cases
+        # Answer of the global instructions pass (cases to add / remove).
+        self.instruction_answer: dict | None = {"add": [], "remove": [], "notes": []}
+        self.skip_always: set[str] = set()  # refs never covered, not even in the extra request
+        self.granular_extra = 0  # new cases per requirement when asked to split the grouped ones
+        self._granular_serial = 0
 
     def generate_json(self, prompt, *, files=(), schema=None, thinking_budget=None, on_status=None):
         self.prompts.append(prompt)
+        if "PASSAGGIO ISTRUZIONI DI AGGIUNTA E RIMOZIONE" in prompt:
+            if self.instruction_answer is None:
+                raise RuntimeError("rete non disponibile")
+            return LlmResult(json.dumps(self.instruction_answer))
+        if "SGRANULATURA" in prompt:
+            requirements = _section(prompt, "REQUISITI DELLA USER STORY")
+            cases = []
+            for r in requirements:
+                for _ in range(self.granular_extra):
+                    self._granular_serial += 1
+                    cases.append(
+                        {
+                            "requirement_ref": r["ref"],
+                            "test_case_title": f"{r['title']} sgranulato {self._granular_serial}",
+                            "scenario_test_case": f"Scenario sgranulato {self._granular_serial}",
+                            "test_type": self.test_type,
+                            "covered_conditions": r["acceptance_criteria"],
+                        }
+                    )
+            return LlmResult(json.dumps({"test_cases": cases, "not_covered": []}))
         if "FASE 1 di 2" in prompt:
             requirements = _section(prompt, "REQUISITI DELLA USER STORY")
             if self.truncate_outline_once and len(requirements) > 1:
@@ -114,11 +140,16 @@ class FakeModel:
                     "covered_conditions": r["acceptance_criteria"],
                 }
                 for r in requirements
-                if r["ref"] not in self.skip_refs
+                if r["ref"] not in self.skip_refs | self.skip_always
                 for n in range(1, self.cases_per_requirement + 1)
             ]
+            not_covered = [
+                {"requirement_ref": ref, "reason": "Descrizione troppo generica", "suggestion": "Aggiungere i criteri"}
+                for ref in sorted(self.skip_refs | self.skip_always)
+                if self.explain_skipped
+            ]
             self.skip_refs = set()
-            return LlmResult(json.dumps({"test_cases": cases}))
+            return LlmResult(json.dumps({"test_cases": cases, "not_covered": not_covered}))
 
         cases = _section(prompt, "CASI DA DETTAGLIARE")
         if self.truncate_detail_over is not None and len(cases) > self.truncate_detail_over:
@@ -141,17 +172,22 @@ class FakeModel:
         )
 
     def kinds(self):
-        return ["elenco" if "FASE 1 di 2" in p else "step" for p in self.prompts]
+        return [
+            "istruzioni" if "PASSAGGIO ISTRUZIONI" in p
+            else "sgranulatura" if "SGRANULATURA" in p
+            else "elenco" if "FASE 1 di 2" in p
+            else "step"
+            for p in self.prompts
+        ]
 
 
-def _generate(tmp_path, model, requirements=REQUIREMENTS, ui=None, target=None, mode="indicativo"):
+def _generate(tmp_path, model, requirements=REQUIREMENTS, ui=None, target=None):
     return generate_test_list(
         requirements,
         ui,
         INITIATIVE,
         model,
         target,
-        mode,
         json_file=tmp_path / "test_cases.json",
         prompt_dir=tmp_path / "prompts",
         raw_dir=tmp_path / "raw",
@@ -170,12 +206,12 @@ def test_requirements_are_grouped_by_user_story_in_order():
     assert "iniziativa_id" not in stories[0].payload()[0]  # the model does not need them
 
 
-def test_precise_mode_splits_the_number_by_complexity():
+def test_desired_number_is_split_by_complexity_and_without_it_nobody_has_a_target():
     stories = plan_user_stories(REQUIREMENTS)
-    allocate_targets(stories, 10, "preciso")
+    allocate_targets(stories, 10)
     assert sum(s.target for s in stories) == 10
     assert stories[0].target > stories[1].target >= 1
-    allocate_targets(stories, 10, "indicativo")
+    allocate_targets(stories, None)
     assert [s.target for s in stories] == [None, None]
 
 
@@ -317,10 +353,10 @@ def test_uncovered_requirements_get_their_own_case_list(tmp_path):
     assert "- Selezione piano caso 1" in follow_up  # no duplicates of what exists
 
 
-def test_precise_mode_passes_the_story_target_to_the_case_list(tmp_path):
+def test_desired_number_passes_the_story_target_to_the_case_list(tmp_path):
     model = FakeModel()
-    _generate(tmp_path, model, target=5, mode="preciso")
-    outline_prompts = [p for p in model.prompts if "FASE 1 di 2" in p]
+    _generate(tmp_path, model, target=5)
+    outline_prompts = [p for p in model.prompts if "NUMERO_CASI_TEST:" in p]
     targets = [int(re.search(r"NUMERO_CASI_TEST: (\d+)", p).group(1)) for p in outline_prompts]
     assert sum(targets) == 5
 
@@ -496,7 +532,7 @@ def test_module_constants_keep_answers_far_from_the_limit():
 def test_titles_only_stops_at_the_case_list_without_steps_or_description(tmp_path):
     model = FakeModel(test_type="Funzionale")
     report = generate_test_list(
-        REQUIREMENTS, None, INITIATIVE, model, None, "indicativo", titles_only=True,
+        REQUIREMENTS, None, INITIATIVE, model, None, titles_only=True,
         json_file=tmp_path / "test_cases.json", prompt_dir=tmp_path / "prompts",
         raw_dir=tmp_path / "raw", partial_file=tmp_path / "partial.json",
     )
@@ -518,11 +554,86 @@ def test_titles_only_stops_at_the_case_list_without_steps_or_description(tmp_pat
 def test_titles_only_keeps_the_user_instructions_in_the_case_list_prompt(tmp_path):
     model = FakeModel()
     generate_test_list(
-        REQUIREMENTS, None, INITIATIVE, model, None, "indicativo", titles_only=True,
+        REQUIREMENTS, None, INITIATIVE, model, None, titles_only=True,
         instructions="Dai priorità ai casi negativi", json_file=tmp_path / "t.json",
         prompt_dir=tmp_path / "p", raw_dir=tmp_path / "r", partial_file=tmp_path / "x.json",
     )
     assert all("Dai priorità ai casi negativi" in p for p in model.prompts)
+
+
+def _dummy(title):
+    return {"requirement_ref": "", "test_case_title": title, "scenario_test_case": f"Scenario {title}",
+            "test_type": "Funzionale", "covered_conditions": ["richiesto dall'utente"]}
+
+
+def _with_instructions(tmp_path, model, instructions, titles_only=False):
+    return generate_test_list(
+        REQUIREMENTS, None, INITIATIVE, model, None, titles_only=titles_only,
+        instructions=instructions, json_file=tmp_path / "t.json",
+        prompt_dir=tmp_path / "p", raw_dir=tmp_path / "r", partial_file=tmp_path / "x.json",
+    )
+
+
+def test_no_instructions_means_no_instructions_request(tmp_path):
+    model = FakeModel()
+    report = _generate(tmp_path, model)
+    assert "istruzioni" not in model.kinds() and report.instruction_actions == {}
+
+
+def test_instructions_add_cases_without_a_requirement_and_with_steps(tmp_path):
+    model = FakeModel()
+    model.instruction_answer = {
+        "add": [_dummy("Dummy argomento Y 1"), _dummy("Dummy argomento Y 2")],
+        "remove": [],
+        "notes": ["Aggiunti 2 casi dummy"],
+    }
+    report = _with_instructions(tmp_path, model, "Aggiungi 2 casi dummy sull'argomento Y")
+    cases = report.data["test_cases"]
+    dummy = [c for c in cases if c.get("origin") == "instructions"]
+    assert [c["test_case_title"] for c in dummy] == ["Dummy argomento Y 1", "Dummy argomento Y 2"]
+    assert all(c["steps"] for c in dummy)  # they go through the steps phase like the others
+    assert dummy[0]["requirement_use_case"] == "Istruzioni utente"
+    assert dummy[0]["initiative_id"] == cases[0]["initiative_id"]
+    assert len(cases) == 3 + 2  # the three requirement cases are untouched
+    assert report.instruction_actions["added"] == ["Dummy argomento Y 1", "Dummy argomento Y 2"]
+    assert report.instruction_actions["notes"] == ["Aggiunti 2 casi dummy"]
+    assert model.kinds().count("istruzioni") == 1  # once for the whole test list, not per story
+
+
+def test_instructions_can_remove_cases_by_reference(tmp_path):
+    model = FakeModel()
+    model.instruction_answer = {
+        "add": [],
+        "remove": [{"case_ref": "T1", "reason": "Togli il primo"}, {"case_ref": "T99", "reason": "inesistente"}],
+        "notes": [],
+    }
+    report = _with_instructions(tmp_path, model, "Togli il primo caso")
+    assert len(report.data["test_cases"]) == 2
+    assert [r["reason"] for r in report.instruction_actions["removed"]] == ["Togli il primo"]
+
+
+def test_an_added_case_with_a_title_already_in_the_list_is_not_written_again(tmp_path):
+    model = FakeModel()
+    model.instruction_answer = {"add": [_dummy("Selezione piano caso 1")], "remove": [], "notes": []}
+    report = _with_instructions(tmp_path, model, "Aggiungi un caso")
+    assert len(report.data["test_cases"]) == 3 and report.instruction_actions["added"] == []
+
+
+def test_instruction_cases_with_titles_only_have_no_steps(tmp_path):
+    model = FakeModel()
+    model.instruction_answer = {"add": [_dummy("Dummy 1")], "remove": [], "notes": []}
+    report = _with_instructions(tmp_path, model, "Aggiungi un caso dummy", titles_only=True)
+    assert "step" not in model.kinds()
+    assert report.data["test_cases"][-1]["origin"] == "instructions"
+    assert report.data["test_cases"][-1]["steps"] == []
+
+
+def test_a_failing_instructions_request_does_not_lose_the_generated_list(tmp_path):
+    model = FakeModel()
+    model.instruction_answer = None
+    report = _with_instructions(tmp_path, model, "Aggiungi 5 casi dummy")
+    assert len(report.data["test_cases"]) == 3
+    assert any("Istruzioni di aggiunta o rimozione dei casi non applicate" in w for w in report.warnings)
 
 
 def test_default_run_is_unchanged_by_the_titles_only_option(tmp_path):
@@ -589,7 +700,7 @@ class ScreenModel(FakeModel):
 
 def _screens_run(tmp_path, model, ui=SCREEN_UI, titles_only=False, screen_checks=True, requirements=REQUIREMENTS):
     return generate_test_list(
-        requirements, ui, INITIATIVE, model, None, "indicativo", titles_only=titles_only,
+        requirements, ui, INITIATIVE, model, None, titles_only=titles_only,
         screen_checks=screen_checks, json_file=tmp_path / "t.json", prompt_dir=tmp_path / "p",
         raw_dir=tmp_path / "r", partial_file=tmp_path / "x.json",
     )
@@ -726,10 +837,10 @@ def test_a_case_with_the_same_title_is_not_written_again_for_another_document(tm
     assert any("1 casi con titolo identico" in w for w in report.warnings)
 
 
-def test_precise_mode_covers_every_requirement_when_the_number_allows_it(tmp_path):
+def test_every_requirement_is_covered_with_a_desired_number(tmp_path):
     model = FakeModel(cases_per_requirement=2)
     model.skip_refs = {"R2"}  # the first answer leaves "Riepilogo piano" without cases
-    report = _generate(tmp_path, model, target=12, mode="preciso")
+    report = _generate(tmp_path, model, target=12)
     covered = {c["test_case_macro_funzionalita"] for c in report.data["test_cases"]}
     assert {"Selezione piano", "Riepilogo piano", "Disattivazione"} <= covered
     assert not any("nessun caso di test" in w for w in report.warnings)
@@ -737,38 +848,85 @@ def test_precise_mode_covers_every_requirement_when_the_number_allows_it(tmp_pat
     assert "REQUISITI DELLA USER STORY" in model.prompts[1]
 
 
-def test_precise_mode_does_not_force_coverage_when_the_number_is_too_small(tmp_path):
+def test_a_requirement_the_model_never_covers_goes_in_the_uncovered_report(tmp_path):
     model = FakeModel(cases_per_requirement=1)
-    model.skip_refs = {"R2"}
-    report = _generate(tmp_path, model, target=2, mode="preciso")  # one case per story: cannot cover all
-    assert model.kinds().count("elenco") == 2  # no extra request
-    assert any("nessun caso di test per il requisito" in w for w in report.warnings)
+    model.skip_always = {"R2"}
+    report = _generate(tmp_path, model, target=2)
+    assert model.kinds().count("elenco") == 3  # the extra request was made and did not help
+    assert [u["requirement"] for u in report.uncovered] == ["Riepilogo piano"]
+    item = report.uncovered[0]
+    assert item["category"] == "requisito_non_coperto"
+    assert item["requirement_source"] and item["reason"] and item["suggestion"]
 
 
-def test_indicative_mode_keeps_its_own_coverage_request(tmp_path):
+def test_the_reason_given_by_the_model_goes_in_the_uncovered_report(tmp_path):
+    model = FakeModel(cases_per_requirement=1)
+    model.skip_always = {"R2"}
+    model.explain_skipped = True
+    report = _generate(tmp_path, model, target=2)
+    assert [(u["requirement"], u["reason"], u["suggestion"]) for u in report.uncovered] == [
+        ("Riepilogo piano", "Descrizione troppo generica", "Aggiungere i criteri")
+    ]
+
+
+def test_without_a_number_the_uncovered_requirement_still_gets_the_extra_request(tmp_path):
     model = FakeModel(cases_per_requirement=1)
     model.skip_refs = {"R2"}
-    report = _generate(tmp_path, model)  # indicative
-    assert not any("nessun caso di test" in w for w in report.warnings)
+    report = _generate(tmp_path, model)
+    assert report.uncovered == []
     assert model.kinds().count("elenco") == 3
 
 
-def test_trim_to_target_removes_the_excess_from_the_most_repeated_requirement():
-    from models.llm_schemas import CaseKind, OutlineCase
-
-    def case(n):
-        return OutlineCase(requirement_ref="R1", test_case_title=f"c{n}", scenario_test_case="s",
-                           test_type=CaseKind.FUNZIONALE, covered_conditions=[])
-
-    outline = [(0, case(i)) for i in range(5)] + [(1, case(10)), (2, case(11))]
-    trimmed = generation.trim_to_target(outline, 4)
-    counts = {i: sum(1 for idx, _ in trimmed if idx == i) for i in (0, 1, 2)}
-    assert len(trimmed) == 4 and counts == {0: 2, 1: 1, 2: 1}
-    assert [c.test_case_title for i, c in trimmed if i == 0] == ["c0", "c1"]  # the first ones stay
-    # coverage wins over the number: it never takes the last case of a requirement
-    assert len(generation.trim_to_target(outline, 2)) == 3
-    assert generation.trim_to_target(outline, 99) == outline
+def test_the_desired_number_never_cuts_cases_needed_for_the_coverage(tmp_path):
+    model = FakeModel(cases_per_requirement=2)
+    report = _generate(tmp_path, model, target=2)  # 3 requirements, 2 cases wanted
+    assert len(report.data["test_cases"]) == 6  # nothing is cut: the coverage comes first
+    assert report.uncovered == []
 
 
 def test_normalize_title_ignores_case_accents_and_punctuation():
     assert generation.normalize_title("Verifica  Error-Page: Più dettagli!") == "verifica error page piu dettagli"
+
+
+def test_application_module_of_the_initiative_goes_in_every_test_case(tmp_path):
+    initiative = InitiativeData(name="Gestione abbonamento", id="111", application_module="Pagamenti")
+    report = generate_test_list(
+        REQUIREMENTS, None, initiative, FakeModel(), None, json_file=tmp_path / "t.json",
+        prompt_dir=tmp_path / "p", raw_dir=tmp_path / "r", partial_file=tmp_path / "x.json",
+    )
+    assert {c["application_module"] for c in report.data["test_cases"]} == {"Pagamenti"}
+
+
+def test_without_application_module_the_field_stays_empty(tmp_path):
+    report = _generate(tmp_path, FakeModel())
+    assert {c["application_module"] for c in report.data["test_cases"]} == {None}
+
+
+# ------------------------------------------------------------------ sgranulatura
+
+
+def test_cases_are_split_to_get_closer_to_the_desired_number(tmp_path):
+    model = FakeModel(cases_per_requirement=1)
+    model.granular_extra = 5
+    report = _generate(tmp_path, model, target=12)
+    assert len(report.data["test_cases"]) == 12
+    assert report.granulated == 9
+    assert "sgranulatura" in model.kinds()
+    prompt = next(p for p in model.prompts if "SGRANULATURA" in p)
+    assert "CASI GIÀ INDIVIDUATI IN QUESTA USER STORY" in prompt and "NUMERO_CASI_MANCANTI:" in prompt
+
+
+def test_splitting_stops_when_the_model_finds_nothing_new(tmp_path):
+    model = FakeModel(cases_per_requirement=1)  # the split answers repeat no new case
+    report = _generate(tmp_path, model, target=12)
+    assert len(report.data["test_cases"]) == 3  # coverage only: no invented cases
+    assert report.granulated == 0
+    assert model.kinds().count("sgranulatura") == 2  # one round per user story, then it stops
+
+
+def test_without_a_desired_number_nothing_is_split(tmp_path):
+    model = FakeModel(cases_per_requirement=1)
+    model.granular_extra = 5
+    report = _generate(tmp_path, model, target=None)
+    assert "sgranulatura" not in model.kinds()
+    assert report.granulated == 0

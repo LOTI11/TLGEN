@@ -180,3 +180,34 @@
     transition-duration: .01ms !important;
   }
 }
+
+
+/* ---------- Page 1: missing-document banners and file notes (soft red, not dominant) ---------- */
+.tl-note {
+  display: flex; align-items: center; gap: .6rem;
+  box-sizing: border-box; width: 100%; line-height: 1.4;
+  border-radius: 8px; padding: .5rem .8rem; margin: .25rem 0; font-size: .85rem;
+}
+.tl-note-dot {
+  flex: 0 0 auto; width: 1.15rem; height: 1.15rem; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: .75rem; font-weight: 700; color: #fff; line-height: 1;
+}
+.tl-note-text { flex: 1 1 auto; min-width: 0; }
+.tl-note.error { background: #FDF1F1; border: 1px solid #F1BEBE; color: #8F2D2D; }
+.tl-note.error .tl-note-dot { background: #D96666; }
+.tl-note.warning { background: #FFF8E6; border: 1px solid #F2DDA6; color: #7A5410; }
+.tl-note.warning .tl-note-dot { background: #E0A93B; }
+.tl-banner { border-radius: 10px; padding: .65rem .9rem; font-size: .92rem; margin: .4rem 0; }
+
+/* ---------- 🧩 Client plugin section (OneApp - Poste Italiane) ---------- */
+.st-key-plugin-poste {
+  border-left: 4px solid #8B5CF6; border-radius: 10px; padding: .4rem 0 .4rem .9rem;
+  background: #FAF8FF;
+}
+
+/* ---------- Download principale ---------- */
+.st-key-btn_download button {
+  min-height: 3.6rem; padding: .6rem 2.4rem; font-size: 1.15rem; font-weight: 600;
+  border-radius: 14px;
+}

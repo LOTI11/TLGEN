@@ -130,7 +130,7 @@ def make_office_reader(
                     if not client:
                         client.append(llm_factory())
                 if on_status:
-                    on_status(f"Describing {len(content.images)} images of {document.name} with Gemini…")
+                    on_status(f"Descrizione di {len(content.images)} immagini di {document.name} con Gemini…")
                 descriptions = describe_images(content.images, client[0], on_status)
                 text = content.render(descriptions)
             except Exception as exc:  # PipelineCancelled non è un Exception: passa oltre

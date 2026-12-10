@@ -50,7 +50,8 @@ REGOLE DI ANALISI
 10. source_reference deve indicare la sezione, il titolo, il paragrafo o un altro riferimento identificabile del documento Markdown da cui è stato ricavato il requisito.
 
 11. source deve essere sempre:
-"CONFLUENCE"
+"GENERALE"
+(valore provvisorio: il sistema lo sostituisce in base al tipo di documento caricato dall'utente; lo stesso vale per jira_id e confluence_id delle User Story, ricavati dal nome del file).
 
 12. source_id deve contenere esattamente il nome del file Markdown dal quale è stato estratto il requisito.
 
@@ -215,7 +216,7 @@ La struttura deve essere esattamente:
   ],
   "requirements": [
     {
-      "source": "CONFLUENCE",
+      "source": "GENERALE",
       "source_id": "nome_file.md",
       "iniziativa_id": null,
       "epic_id": null,

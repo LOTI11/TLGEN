@@ -2,8 +2,8 @@
 
 Dopo l'estrazione, PDF, Word, Excel e Markdown sono tutti documenti alla pari. Il modello
 individua i requisiti che descrivono lo stesso comportamento e propone il testo unito;
-il codice applica le unioni (un requisito per gruppo, metadati del documento prioritario)
-e raccoglie le voci del Report. Il requisito unito conserva in ``merged_from`` i documenti
+il codice applica le unioni (un requisito per gruppo, metadati della fonte prioritaria:
+Confluence > Jira > documenti generali) e raccoglie le voci del Report. Il requisito unito conserva in ``merged_from`` i documenti
 da cui proviene; i requisiti non toccati restano identici.
 """
 
@@ -39,6 +39,7 @@ CONSOLIDATION_RAW_FILE = DATA_INPUT / "consolidation_raw.txt"
 # Campi del requisito mostrati al modello.
 _PAYLOAD_FIELDS = (
     "source_id",
+    "source",  # origine: CONFLUENCE, JIRA o GENERALE (decide la priorità nei conflitti)
     "title",
     "description",
     "acceptance_criteria",
@@ -71,8 +72,14 @@ def _ref(index: int) -> str:
     return f"R{index + 1}"
 
 
-def _is_markdown(requirement: dict[str, Any]) -> bool:
-    return str(requirement.get("source_id") or "").lower().endswith(".md")
+# Priorità delle fonti nei conflitti e nei metadati del requisito unito (più alto = più prioritaria).
+_SOURCE_PRIORITY = {"CONFLUENCE": 3, "JIRA": 2}
+_STORY_ID_FIELDS = ("jira_id", "confluence_id")
+
+
+def source_priority(requirement: dict[str, Any]) -> int:
+    """Priorità della fonte del requisito: Confluence > Jira > documento generale."""
+    return _SOURCE_PRIORITY.get(str(requirement.get("source") or "").upper(), 1)
 
 
 def check_groups(response: ConsolidationResponse, count: int) -> None:
@@ -156,9 +163,10 @@ def apply_merges(
     Il terzo valore dice, per ogni riferimento originale (R1, ...), quale requisito
     finale lo contiene (lui stesso se non è stato unito).
 
-    Il requisito unito prende i metadati (ID, source_id, source_reference, ...) del
-    documento prioritario, cioè il primo ``.md`` del gruppo, altrimenti il primo; la
-    posizione è quella del primo requisito del gruppo.
+    Il requisito unito prende i metadati (source, source_id, source_reference, ...) della
+    fonte più prioritaria del gruppo (Confluence > Jira > generale; a parità, la prima); gli
+    ID Jira e Confluence presenti in uno qualunque dei requisiti uniti vengono conservati
+    entrambi. La posizione è quella del primo requisito del gruppo.
     """
     index_of = {_ref(i): i for i in range(len(requirements))}
     replacement: dict[int, dict[str, Any]] = {}
@@ -166,13 +174,20 @@ def apply_merges(
     final_of: dict[str, dict[str, Any]] = {}
     for group in response.merges:
         members = sorted(index_of[r] for r in group.requirement_refs)
-        primary = next((i for i in members if _is_markdown(requirements[i])), members[0])
+        primary = max(members, key=lambda i: (source_priority(requirements[i]), -i))
         merged = dict(requirements[primary])
+        for id_field in _STORY_ID_FIELDS:
+            if not merged.get(id_field):
+                merged[id_field] = next(
+                    (requirements[i].get(id_field) for i in members if requirements[i].get(id_field)),
+                    merged.get(id_field),
+                )
         for field_name in _MERGED_FIELDS:
             merged[field_name] = getattr(group.merged, field_name)
         merged["merged_from"] = [
             {
                 "source_id": requirements[i].get("source_id"),
+                "source": requirements[i].get("source"),
                 "source_reference": requirements[i].get("source_reference"),
             }
             for i in members
@@ -241,13 +256,13 @@ def consolidate_requirements(
         return parsed[0], result
 
     if on_status:
-        on_status(f"Comparing {len(requirements)} requirements across documents…")
+        on_status(f"Confronto di {len(requirements)} requisiti tra i documenti…")
     response, result = ask()
     usages = [result.usage()]
     problems = find_violations(response, requirements)
     if problems:
         if on_status:
-            on_status(f"{len(problems)} merge groups break the rules: asking the model to fix them…")
+            on_status(f"{len(problems)} gruppi di unione non rispettano le regole: richiesta di correzione al modello…")
         corrections = [reason for reasons in problems.values() for reason in reasons]
         try:
             fixed, retry = ask(corrections)
@@ -288,8 +303,11 @@ def consolidate_requirements(
             sources=entry.sources,
             primary_value=entry.primary_value,
             other_value=entry.other_value,
+            primary_source=entry.primary_source,
+            other_source=entry.other_source,
             decision=entry.decision,
             reason=entry.reason,
+            suggestion=entry.suggestion,
         )
         for entry in response.report
     ] + dropped_report

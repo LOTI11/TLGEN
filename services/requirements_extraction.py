@@ -16,7 +16,7 @@ malformato e i campi sono quelli attesi dal resto della pipeline.
 from __future__ import annotations
 
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -79,8 +79,13 @@ def extract_requirements(
     per_document: bool = False,
     max_workers: int = EXTRACTION_WORKERS,
     raw_dir: Path = REQUIREMENTS_RAW_DIR,
+    finalize: Callable[[dict[str, Any]], None] | None = None,
 ) -> RequirementsExtraction:
-    """Estrae i requisiti dai documenti (testo già racchiuso tra FILE / FINE FILE)."""
+    """Estrae i requisiti dai documenti (testo già racchiuso tra FILE / FINE FILE).
+
+    ``finalize`` riceve i dati uniti e li modifica sul posto prima del salvataggio (es. per
+    impostare ``source`` e gli ID in base all'origine dei documenti).
+    """
     usage: list[str] = []
     usage_lock = threading.Lock()
 
@@ -101,12 +106,12 @@ def extract_requirements(
     def run(subset: Sequence[str]) -> dict[str, Any]:
         prompt = build_requirements_prompt("\n".join(subset), initiative, output_file=prompt_file)
         if on_status:
-            on_status(f"Extracting requirements from {len(subset)} documents…")
+            on_status(f"Estrazione dei requisiti da {len(subset)} documenti…")
         return request(prompt, raw_file)
 
     def split(first: int, second: int) -> None:
         if on_status:
-            on_status(f"Response too long: splitting the documents into {first} + {second}…")
+            on_status(f"Risposta troppo lunga: documenti divisi in {first} + {second}…")
 
     if per_document and len(document_texts) > 1:
         parts = _extract_per_document(document_texts, initiative, request, on_status, max_workers, raw_dir)
@@ -115,6 +120,8 @@ def extract_requirements(
     data = merge_requirement_parts(parts)
     if not data.get("requirements"):
         raise JsonGenerationError("Il modello non ha estratto alcun requisito dai documenti.")
+    if finalize:
+        finalize(data)
     return RequirementsExtraction(data, save_json(data, json_file), len(parts), usage)
 
 
@@ -142,11 +149,11 @@ def _extract_per_document(
         with lock:
             done += 1
             if on_status:
-                on_status(f"Extracting requirements, one request per document: {done}/{total} done…")
+                on_status(f"Estrazione dei requisiti, una richiesta per documento: {done}/{total} completati…")
         return data
 
     if on_status:
-        on_status(f"Extracting requirements, one request per document: 0/{total} done…")
+        on_status(f"Estrazione dei requisiti, una richiesta per documento: 0/{total} completati…")
     pool = ThreadPoolExecutor(max_workers=max(1, max_workers), thread_name_prefix="tlgen-extract")
     try:
         futures = [pool.submit(one, n, t) for n, t in enumerate(document_texts, start=1)]

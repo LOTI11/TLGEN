@@ -27,11 +27,11 @@ Il tuo compito è:
    - platforms;
    - source_reference.
 3. Individuare le casistiche di test necessarie per fornire la migliore copertura funzionale possibile.
-{{#MODALITA indicativo}}
+{{#MODALITA libero}}
 4. Determinare in modo imparziale il numero di casi di test necessario a coprire completamente i requisiti e individuare esattamente quei casi.
 {{/MODALITA}}
-{{#MODALITA preciso}}
-4. Individuare esattamente NUMERO_CASI_TEST casi di test, nei limiti indicati in GESTIONE DEL NUMERO DI CASI DI TEST.
+{{#MODALITA obiettivo}}
+4. Individuare i casi di test necessari avvicinandoti il più possibile a NUMERO_CASI_TEST, senza mai sacrificare la copertura dei requisiti (vedi GESTIONE DEL NUMERO DI CASI DI TEST).
 {{/MODALITA}}
 5. Collegare ogni caso al requisito da cui deriva tramite requirement_ref.
 
@@ -61,8 +61,8 @@ insieme all'integrità della test list: nessun caso duplicato,
 equivalente, artificiale o inventato.
 
 Ogni requisito deve avere almeno un caso di test.
-{{#MODALITA preciso}}
-In modalità PRECISO vale quanto indicato in GESTIONE DEL NUMERO DI CASI DI TEST.
+{{#MODALITA obiettivo}}
+Con un numero desiderato vale quanto indicato in GESTIONE DEL NUMERO DI CASI DI TEST: la copertura prevale sul numero.
 {{/MODALITA}}
 
 ==================================================
@@ -126,8 +126,8 @@ REGOLE OBBLIGATORIE
 GESTIONE DEL NUMERO DI CASI DI TEST
 ==================================================
 
-{{#MODALITA indicativo}}
-MODALITÀ: INDICATIVO.
+{{#MODALITA libero}}
+MODALITÀ: NUMERO LIBERO.
 
 Il numero di casi lo decidi tu, in modo imparziale:
 
@@ -145,12 +145,13 @@ Il numero di casi lo decidi tu, in modo imparziale:
 Priorità assoluta: copertura completa dei requisiti e integrità della test list
 (nessun caso duplicato, equivalente, artificiale o inventato).
 {{/MODALITA}}
-{{#MODALITA preciso}}
-MODALITÀ: PRECISO.
+{{#MODALITA obiettivo}}
+MODALITÀ: NUMERO DESIDERATO.
 
-Per questa user story sono richiesti esattamente NUMERO_CASI_TEST casi di test
-(il numero totale richiesto dall'utente è stato ripartito tra le user story in
-base alla loro complessità).
+Per questa user story l'obiettivo è circa NUMERO_CASI_TEST casi di test
+(il numero desiderato dall'utente è stato ripartito tra le user story in
+base alla loro complessità). È un obiettivo da rispettare il più possibile,
+NON un vincolo: la copertura dei requisiti ha sempre la precedenza.
 
 Procedi così:
 
@@ -158,18 +159,16 @@ Procedi così:
    verificabili e funzionalmente distinte (acceptance criteria, business rules,
    stati, flussi alternativi ed errori esplicitamente documentati).
 
-2. COPERTURA PRIMA DEL NUMERO: se NUMERO_CASI_TEST è maggiore o uguale al numero
-   dei requisiti ricevuti, OGNI requisito deve avere almeno un caso, collegato a lui
-   con il suo requirement_ref. Assegna PRIMA un caso a ogni requisito, poi distribuisci
-   i casi che restano in base alla complessità. Non concentrare molti casi su pochi
-   requisiti lasciandone altri senza caso: un caso collegato a un requisito non
-   «copre» un altro requisito, nemmeno se descrivono flussi simili.
+2. COPERTURA PRIMA DEL NUMERO: OGNI requisito deve avere almeno un caso, collegato
+   a lui con il suo requirement_ref, anche se questo ti porta oltre NUMERO_CASI_TEST.
+   Assegna PRIMA un caso a ogni requisito, poi distribuisci i casi che restano in
+   base alla complessità. Un caso collegato a un requisito non «copre» un altro
+   requisito, nemmeno se descrivono flussi simili.
 
-3. Se le condizioni distinte sono PIÙ di NUMERO_CASI_TEST: raggruppa nello
-   stesso caso le condizioni affini che si verificano nello stesso flusso
-   e dai priorità ai flussi principali e alle condizioni più critiche, in modo
-   che ogni requisito abbia almeno un caso quando il numero lo consente.
-   Individua esattamente NUMERO_CASI_TEST casi.
+3. Se le condizioni distinte sono PIÙ di NUMERO_CASI_TEST: avvicinati al numero
+   raggruppando nello stesso caso le condizioni affini che si verificano nello
+   stesso flusso, dando priorità ai flussi principali e alle condizioni più critiche.
+   Se per coprire tutti i requisiti servono più casi, superare il numero è corretto.
 
 4. Se le condizioni distinte sono MENO di NUMERO_CASI_TEST: l'integrità della
    test list ha la precedenza sul numero. Individua il massimo numero di casi
@@ -255,8 +254,23 @@ Restituisci ESCLUSIVAMENTE JSON valido, senza testo prima o dopo, con questa str
       "test_type": "Funzionale",
       "covered_conditions": []
     }
+  ],
+  "not_covered": [
+    {
+      "requirement_ref": "R2",
+      "reason": "",
+      "suggestion": ""
+    }
   ]
 }
+
+not_covered:
+- elenca SOLO i requisiti ricevuti per i quali NON generi nessun caso di test;
+- requirement_ref: riferimento del requisito (R1, R2, ...) come nell'elenco ricevuto;
+- reason: perché non è coperto, in una frase concreta (es. descrizione troppo generica, nessun criterio di accettazione verificabile, comportamento non descritto, contraddizione interna);
+- suggestion: cosa deve chiarire o aggiungere l'utente per poterlo coprire;
+- se ogni requisito ha almeno un caso, not_covered è [];
+- non usarlo per saltare requisiti chiari: ogni requisito sufficientemente chiaro deve avere almeno un caso.
 
 ==================================================
 INPUT REALE

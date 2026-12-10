@@ -7,6 +7,7 @@ from services.test_boost import (
     assign_buckets,
     boost_test_list,
     compute_quotas,
+    required_counts,
     load_boost_config,
 )
 
@@ -63,31 +64,39 @@ def _case(title: str, extra: int, test_type: str = "Funzionale") -> dict:
     }
 
 
-def _bucket_of(count: int) -> str:
-    return next((b.label for b in STEP_BUCKETS if b.contains(count)), "<6")
+def _reached(count: int) -> list[str]:
+    return [b.label for b in STEP_BUCKETS if b.reached(count)]
 
 
 # ------------------------------------------------------------------ quote
 
 
-def test_quotas_round_every_bucket_up_and_11_20_yields_the_excess():
-    assert compute_quotas(174) == [27, 70, 42, 35]
-    for total in (1, 7, 20, 99, 174, 180, 500):
-        quotas = compute_quotas(total)
-        assert sum(quotas) == total
-        assert all(q >= 0 for q in quotas)
+def test_required_counts_are_cumulative_minimums_rounded_up():
+    assert required_counts(100) == [15, 40, 25, 20]
+    assert required_counts(20) == [3, 8, 5, 4]
+    assert required_counts(7) == [2, 3, 2, 2]
+    assert required_counts(1) == [1, 1, 1, 1]
 
 
-def test_quotas_are_exact_when_the_total_allows_it():
-    assert compute_quotas(20) == [3, 8, 5, 4]
-    assert compute_quotas(100) == [15, 40, 25, 20]
+def test_quotas_only_ask_for_the_cases_missing_from_the_higher_threshold():
+    # a case beyond 25 steps already satisfies the lower thresholds
+    assert compute_quotas(100) == [15, 25, 0, 0]
+    assert compute_quotas(174) == [27, 43, 0, 0]
+    for total in (1, 7, 20, 99, 174, 500):
+        assert sum(compute_quotas(total)) == required_counts(total)[1] <= total
 
 
-def test_assignment_gives_long_buckets_to_the_cases_with_more_capacity():
-    counts = [5, 5, 5, 5]
-    capacities = [10, 40, 20, 30]
-    assigned = assign_buckets(counts, [1, 1, 1, 1], capacities)
-    assert assigned == [3, 0, 2, 1]
+def test_assignment_prefers_cases_that_can_reach_the_threshold_with_less_filling():
+    counts = [5, 24, 5, 30]
+    capacities = [40, 24, 40, 30]
+    # threshold 26 (x1) then 21 (x1): 30 reals first; 24 cannot reach 21+... it can (24>=21)
+    assigned = assign_buckets(counts, [1, 1], capacities, [26, 21])
+    assert assigned == [2, 1, 2, 0]  # 2 = no threshold needed
+
+
+def test_assignment_skips_cases_that_cannot_reach_the_threshold():
+    assigned = assign_buckets([20, 5], [1], [20, 40], [26])
+    assert assigned == [1, 0]
 
 
 # ------------------------------------------------------------------ riempimento
@@ -101,19 +110,37 @@ def _run(cases: list[dict]):
     return report
 
 
-def test_boost_meets_every_quota_and_keeps_the_standard():
+def test_boost_meets_every_threshold_and_keeps_the_standard():
     cases = [_case(f"Caso {i}", extra=i % 4) for i in range(20)]
     cases[0] = _case("Caso integrato", extra=1, test_type="Integrato")
     report = _run(cases)
     assert report.warnings == []
-    assert [b.actual for b in report.buckets] == [b.target for b in report.buckets] == [3, 8, 5, 4]
+    assert report.met
+    assert [b.target for b in report.buckets] == [3, 8, 5, 4]
+    assert all(b.actual >= b.target for b in report.buckets)
     for case, info in zip(report.data["test_cases"], report.cases):
-        bucket = next(b for b in STEP_BUCKETS if b.label == info.bucket)
-        assert bucket.contains(len(case["steps"]))
-        # riempimento fino al minimo esatto, mai oltre
-        if info.steps_before < bucket.minimum:
-            assert len(case["steps"]) == bucket.minimum
-        assert [s["step_number"] for s in case["steps"]] == list(range(1, len(case["steps"]) + 1))
+        steps = len(case["steps"])
+        if info.added:  # riempito fino alla soglia esatta, mai oltre
+            assert steps == next(b.minimum for b in STEP_BUCKETS if b.label == info.bucket)
+        else:
+            assert steps == info.steps_before
+        assert [s["step_number"] for s in case["steps"]] == list(range(1, steps + 1))
+
+
+def test_cases_above_the_thresholds_are_neither_padded_nor_warned():
+    cases = [_case(f"Caso {i}", extra=30) for i in range(10)]  # tutti a 34 step
+    report = _run(cases)
+    assert report.warnings == []
+    assert report.met
+    assert report.added_steps == 0
+    assert all(b.actual == 10 for b in report.buckets)  # 100% oltre ogni soglia
+
+
+def test_only_the_cases_needed_are_filled():
+    report = _run([_case(f"Caso {i}", extra=0) for i in range(10)])
+    filled = [info for info in report.cases if info.added]
+    assert len(filled) == 4  # 40% a 21 step comprende già il 15% a 26
+    assert sorted(info.bucket for info in filled).count("Oltre 25") == 2
 
 
 def test_real_steps_are_kept_unchanged_and_in_order():
@@ -134,7 +161,7 @@ def test_figma_step_is_always_in_the_big_cases():
     report = _run([_case(f"Caso {i}", extra=1) for i in range(20)])
     for case, info in zip(report.data["test_cases"], report.cases):
         has_figma = "FIN-FIGMA" in info.added
-        if info.bucket in ("Oltre 25", "21-25"):
+        if info.bucket in ("Oltre 25", "Oltre 20"):
             assert has_figma, info.title
         assert case["steps"][-1]["step_type"] != "Stato Base"
 
@@ -199,14 +226,51 @@ def test_operation_block_is_inserted_whole_after_its_keyword():
 
 def test_cases_without_material_are_reported():
     case = _case("Caso senza UI", extra=0)
-    report = boost_test_list({"test_cases": [case] * 1}, None, load_boost_config())
-    # un solo caso va nella fascia "Oltre 25": senza UI i modelli non bastano
+    config = {**load_boost_config(), "steps": load_boost_config()["steps"][:3]}  # pochi modelli
+    report = boost_test_list({"test_cases": [case] * 1}, None, config)
+    # un solo caso deve superare ogni soglia: con pochi modelli non bastano
     assert report.cases[0].bucket == "Oltre 25"
-    assert any("sotto il minimo" in w for w in report.warnings)
+    assert any("sotto la soglia" in w for w in report.warnings)
     assert not report.met
 
 
-def test_bucket_of_helper_matches_buckets():
-    assert _bucket_of(5) == "<6"
-    assert _bucket_of(6) == "6-10"
-    assert _bucket_of(26) == "Oltre 25"
+def test_reached_helper_matches_thresholds():
+    assert _reached(5) == []
+    assert _reached(6) == ["Oltre 5"]
+    assert _reached(26) == ["Oltre 25", "Oltre 20", "Oltre 10", "Oltre 5"]
+
+
+def test_oneapp_preconditions_keep_their_fixed_order_and_repeated_outcomes():
+    # senza UI restano solo precondizioni e chiusura: le precondizioni OneApp entrano tutte
+    cases = [_case(f"Caso {i}", extra=14) for i in range(10)]
+    report = boost_test_list({"test_cases": cases}, None, load_boost_config())
+    order = ["Utente di test", "VPN", "Collegarsi in VPN", "Scaricare build", "Installazione OneApp",
+             "Avvio OneApp", "Login utenza", "Onboarding prodotti"]
+    full = [c for c, i in zip(report.data["test_cases"], report.cases) if i.added]
+    assert full
+    for case in full:
+        names = [s["step_name"] for s in case["steps"] if s["step_name"] in order]
+        assert names == order[: len(names)] and len(names) >= 2  # in ordine fisso (si ferma quando il caso raggiunge la soglia), anche con l'esito "Precondizione soddisfatta" ripetuto
+
+
+def test_boost_chart_has_a_lane_per_phase_and_the_thresholds():
+    from frontend.components.boost_chart import LANE_BOOST, LANE_MODEL, build_boost_chart
+
+    report = _run([_case(f"Caso {i}", extra=i) for i in range(10)])
+    option = build_boost_chart(report.to_json())
+    assert option is not None
+    model, boost = option["series"]
+    assert (model["name"], boost["name"]) == (LANE_MODEL, LANE_BOOST)
+    assert len(model["data"]) == len(boost["data"]) == 10
+    assert [line["xAxis"] for line in model["markLine"]["data"]] == [26, 21, 11, 6]
+    assert build_boost_chart({"buckets": []}) is None
+
+
+def test_exclusive_bands_count_each_case_once():
+    report = _run([_case(f"Caso {i}", extra=i) for i in range(10)])
+    bands = report.to_json()["fasce_esclusive"]
+    assert [b["fascia"] for b in bands] == ["Oltre 25", "21-25", "11-20", "6-10", "Fino a 5"]
+    assert sum(b["casi"] for b in bands) == len(report.cases)
+    steps = [c.steps_after for c in report.cases]
+    assert bands[0]["casi"] == sum(1 for s in steps if s >= 26)
+    assert bands[1]["casi"] == sum(1 for s in steps if 21 <= s <= 25)

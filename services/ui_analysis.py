@@ -199,7 +199,7 @@ def analyze_ui(
     def run(subset: Sequence[UiFile]) -> dict[str, Any]:
         prompt = build_ui_prompt(subset, requirements_json, output_file=prompt_file or UI_PROMPT_FINAL)
         if on_status:
-            on_status(f"Analyzing {len(subset)} designs…")
+            on_status(f"Analisi di {len(subset)} design…")
         data, result = request_json(
             llm,
             prompt,
@@ -214,7 +214,7 @@ def analyze_ui(
 
     def split(first: int, second: int) -> None:
         if on_status:
-            on_status(f"Response too long: splitting the designs into {first} + {second} files…")
+            on_status(f"Risposta troppo lunga: design divisi in {first} + {second} file…")
 
     parts = split_on_truncation(list(files), run, on_split=split)
     data = merge_ui_parts(parts)

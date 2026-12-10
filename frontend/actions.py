@@ -44,6 +44,7 @@ from services.input_preparation import (
     save_requirements_text,
 )
 from services.image_description import make_office_reader
+from services.instructions_check import outcome_items, summarize, verify_instructions
 from services.json_generation import (
     REQUIREMENTS_JSON_FILE,
     TEST_CASES_JSON_FILE,
@@ -52,10 +53,19 @@ from services.json_generation import (
 )
 from services.llm_types import IncompleteResponseError
 from services.pdf_transcription import make_pdf_reader
-from services.processing_report import read_error_item, read_fallback_item, save_report
+from services.processing_report import make_item, read_error_item, read_fallback_item, save_report
+from services.source_origin import (
+    ORIGIN_ID_FIELDS,
+    SourceOrigin,
+    apply_origins,
+    missing_id_warning,
+)
 from services.prompt_builder import (
     CONSOLIDATION_PROMPT_TEMPLATE,
     IMAGE_DESCRIPTION_PROMPT_TEMPLATE,
+    INSTRUCTION_ACTIONS_PROMPT_TEMPLATE,
+    INSTRUCTION_ITEMS_PROMPT_TEMPLATE,
+    INSTRUCTION_JUDGE_PROMPT_TEMPLATE,
     OUTLINE_PROMPT_TEMPLATE,
     PDF_TRANSCRIPTION_PROMPT_TEMPLATE,
     REQUIREMENTS_PROMPT_TEMPLATE,
@@ -227,16 +237,22 @@ def _stage_fingerprints(state: AppState) -> dict[str, str]:
         "requirements": (REQUIREMENTS_PROMPT_TEMPLATE,),
         "consolidate": (CONSOLIDATION_PROMPT_TEMPLATE,),
         "ui": (UI_PROMPT_TEMPLATE,),
-        "test_cases": (OUTLINE_PROMPT_TEMPLATE, TEST_CASES_PROMPT_TEMPLATE),
+        "test_cases": (
+            OUTLINE_PROMPT_TEMPLATE, TEST_CASES_PROMPT_TEMPLATE, INSTRUCTION_ACTIONS_PROMPT_TEMPLATE,
+            INSTRUCTION_ITEMS_PROMPT_TEMPLATE, INSTRUCTION_JUDGE_PROMPT_TEMPLATE,
+        ),
     }
     own: dict[str, list[bytes | str]] = {
         "inputs": [*docs],
-        "requirements": [initiative.id, initiative.epic, initiative.requirement_id],
+        "requirements": [
+            initiative.id, initiative.epic, initiative.requirement_id,
+            json.dumps(sorted(state.document_origins.items())),
+        ],
         "consolidate": [],
         "ui": [*designs],
         "test_cases": [
             initiative.name, initiative.id, initiative.epic, initiative.requirement_id,
-            str(state.test_count), state.test_count_mode, state.test_instructions,
+            initiative.application_module, str(_target_count(state)), state.test_instructions,
             str(state.titles_only), str(state.screen_checks),
         ],
     }
@@ -270,10 +286,10 @@ def _retry_note(state: AppState, active: list[str], fingerprints: dict[str, str]
     reusable = [k for k in active if k in _STAGE_ATTRS and (first is None or active.index(k) < active.index(first))]
     if first is None:
         point = state.stopped_at or "export"
-        return f"Retry at {now} · resuming from: {_stage_label(point)} ({len(reusable)} stages reused)"
+        return f"Nuovo tentativo alle {now} · riparte da: {_stage_label(point)} ({len(reusable)} fasi riutilizzate)"
     if not reusable:
-        return f"Retry at {now} · nothing to reuse, restarting from: {_stage_label(first)}"
-    return f"Retry at {now} · resuming from: {_stage_label(first)} ({len(reusable)} stages reused)"
+        return f"Nuovo tentativo alle {now} · niente da riutilizzare, riparte da: {_stage_label(first)}"
+    return f"Nuovo tentativo alle {now} · riparte da: {_stage_label(first)} ({len(reusable)} fasi riutilizzate)"
 
 
 def _restore_files(state: AppState, key: str) -> None:
@@ -298,7 +314,7 @@ def _reuse_stage(state: AppState, key: str, fingerprint: str) -> bool:
     state.report_items.extend(copy.deepcopy(snapshot["report"]))
     state.warnings.extend(snapshot["warnings"])
     _restore_files(state, key)
-    set_stage_status(key, STAGE_DONE, f"Reused from the previous run · {snapshot['detail']}", state)
+    set_stage_status(key, STAGE_DONE, f"Riutilizzato dall'esecuzione precedente · {snapshot['detail']}", state)
     return True
 
 
@@ -347,12 +363,12 @@ def _run_stage(
     run.current_stage = key
     reports_before, warnings_before = len(state.report_items), len(state.warnings)
     try:
-        report("Starting…")
+        report("Avvio…")
         detail = worker(report)
         run.token.raise_if_cancelled()
     except PipelineCancelled as exc:
         state.stopped_at = key
-        set_stage_status(key, STAGE_CANCELLED, str(exc) or "Stopped", state)
+        set_stage_status(key, STAGE_CANCELLED, str(exc) or "Interrotta", state)
         return False
     except _STAGE_ERRORS as exc:
         state.stopped_at = key
@@ -375,7 +391,7 @@ def _run_stage(
 
 
 def _connect_gemini(state: AppState, report: Callable[[str], None]):
-    report("Connecting to Gemini…")
+    report("Connessione a Gemini…")
     try:
         run = state.runner
         if run is not None:
@@ -387,6 +403,11 @@ def _connect_gemini(state: AppState, report: Callable[[str], None]):
         raise JsonGenerationError(f"Configurazione Gemini non valida: {exc}") from exc
 
 
+def _target_count(state: AppState) -> int | None:
+    """Desired number of tests (None when the toggle is off: the agent decides)."""
+    return state.test_count if state.test_count_enabled and state.test_count >= 1 else None
+
+
 def _initiative_data(state: AppState) -> InitiativeData:
     """Initiative fields typed by the user, in the shape the prompt builder expects."""
     initiative = state.initiative
@@ -395,6 +416,7 @@ def _initiative_data(state: AppState) -> InitiativeData:
         id=initiative["id"],
         epic=initiative["epic"],
         requirement_id=initiative["requirement_id"],
+        application_module=initiative["application_module"],
     )
 
 
@@ -403,7 +425,7 @@ def _elapsed(started: float) -> str:
 
 
 def _requests(parts: int) -> list[str]:
-    return [f"split into {parts} requests"] if parts > 1 else []
+    return [f"suddiviso in {parts} richieste"] if parts > 1 else []
 
 
 def _work_prepare_inputs(state: AppState, report: Callable[[str], None]) -> str:
@@ -424,7 +446,7 @@ def _work_prepare_inputs(state: AppState, report: Callable[[str], None]) -> str:
     )
     texts, skipped = read_documents_tolerant(
         documents,
-        lambda index, total, name: report(f"Reading {index}/{total}: {name}"),
+        lambda index, total, name: report(f"Lettura {index}/{total}: {name}"),
         readers={".pdf": pdf_reader, ".docx": office_reader, ".xlsx": office_reader},
         max_workers=TRANSCRIPTION_WORKERS,
     )
@@ -434,15 +456,15 @@ def _work_prepare_inputs(state: AppState, report: Callable[[str], None]) -> str:
     save_requirements_text(text)
     state.source_texts = texts
     state.requirements_text = text
-    left_out = [f"{len(skipped)} not readable (see the Report)"] if skipped else []
-    return " · ".join([f"{len(texts)} documents read", f"{len(text):,} characters", *left_out])
+    left_out = [f"{len(skipped)} non leggibili (vedi il Report)"] if skipped else []
+    return " · ".join([f"{len(texts)} documenti letti", f"{len(text):,} caratteri", *left_out])
 
 
 def _work_write_prompt1(state: AppState) -> str:
     """Stage 2: merge the Prompt 1 template with the requirements text."""
     prompt = build_requirements_prompt(state.requirements_text, _initiative_data(state))
     state.requirements_prompt = prompt
-    return f"Prompt generated · {len(prompt):,} characters"
+    return f"Prompt generato · {len(prompt):,} caratteri"
 
 
 def _work_generate_requirements(state: AppState, report: Callable[[str], None]) -> str:
@@ -450,8 +472,23 @@ def _work_generate_requirements(state: AppState, report: Callable[[str], None]) 
     gemini = _connect_gemini(state, report)
     started = time.monotonic()
     per_document = len(state.source_texts) >= EXTRACT_PER_DOCUMENT_MIN_DOCS
+    missing_ids: list[tuple[str, SourceOrigin]] = []
+
+    def set_origins(data: dict[str, Any]) -> None:
+        missing_ids.extend(apply_origins(data["requirements"], state.document_origins))
+
     result = extract_requirements(
-        state.source_texts, _initiative_data(state), gemini, report, per_document=per_document
+        state.source_texts, _initiative_data(state), gemini, report, per_document=per_document,
+        finalize=set_origins,
+    )
+    state.report_items.extend(
+        make_item(
+            "avviso_fonte",
+            sources=[name],
+            decision=f"Campo {ORIGIN_ID_FIELDS[origin]} lasciato vuoto",
+            reason=missing_id_warning(name, origin) or "",
+        )
+        for name, origin in missing_ids
     )
     state.requirements_json = result.text
     count = len(result.data["requirements"])
@@ -461,10 +498,10 @@ def _work_generate_requirements(state: AppState, report: Callable[[str], None]) 
     if issues:
         save_report(state.report_items)
     how = (
-        [f"{result.parts} documents analyzed in parallel"] if per_document else _requests(result.parts)
+        [f"{result.parts} documenti analizzati in parallelo"] if per_document else _requests(result.parts)
     )
-    checks = [f"{len(issues)} points to check (see the Report)"] if issues else []
-    return " · ".join([f"{count} requirements", "JSON saved", *how, *checks, _elapsed(started)])
+    checks = [f"{len(issues)} punti da verificare (vedi il Report)"] if issues else []
+    return " · ".join([f"{count} requisiti", "JSON salvato", *how, *checks, _elapsed(started)])
 
 
 def _work_consolidate(state: AppState, report: Callable[[str], None]) -> str:
@@ -475,7 +512,7 @@ def _work_consolidate(state: AppState, report: Callable[[str], None]) -> str:
     document there is nothing to compare.
     """
     if len(state.source_texts) < EXTRACT_PER_DOCUMENT_MIN_DOCS:
-        return "Single document · nothing to merge"
+        return "Documento unico · niente da unire"
 
     gemini = _connect_gemini(state, report)
     started = time.monotonic()
@@ -485,8 +522,8 @@ def _work_consolidate(state: AppState, report: Callable[[str], None]) -> str:
     save_report(state.report_items)
     return " · ".join(
         [
-            f"{result.merged_groups} merges ({result.removed} duplicate requirements removed)",
-            f"{len(result.data['requirements'])} requirements",
+            f"{result.merged_groups} unioni ({result.removed} requisiti duplicati rimossi)",
+            f"{len(result.data['requirements'])} requisiti",
             _elapsed(started),
         ]
     )
@@ -501,9 +538,9 @@ def _work_analyze_ui(state: AppState, report: Callable[[str], None]) -> str:
     state.ui_spec_json = ""
     refs = selected_documents(state, group=UI_DESIGNS)
     if not refs:
-        return "No UI designs selected · skipped"
+        return "Nessun design UI selezionato · saltata"
 
-    report(f"Checking {len(refs)} UI designs…")
+    report(f"Controllo di {len(refs)} design UI…")
     files = prepare_ui_files(
         [SourceDocument(ref.name, read_document_bytes(ref, state, UI_DESIGNS)) for ref in refs]
     )
@@ -514,14 +551,14 @@ def _work_analyze_ui(state: AppState, report: Callable[[str], None]) -> str:
     open_points = result.data.get("open_points") or []
     if open_points:
         state.warnings.append(
-            f"UI designs: {len(open_points)} open points (unreadable text or uncertain "
-            "links to the user stories). See the UI spec JSON in the Analyze UI designs stage."
+            f"Design UI: {len(open_points)} punti aperti (testo illeggibile o collegamenti incerti "
+            "con le User Story). Vedi il JSON della specifica UI nella fase Analisi design UI."
         )
     screens = len(result.data.get("screens") or [])
     return " · ".join(
         [
-            f"{len(files)} designs analyzed",
-            f"{screens} screens",
+            f"{len(files)} design analizzati",
+            f"{screens} schermate",
             *_requests(result.parts),
             _elapsed(started),
         ]
@@ -533,7 +570,7 @@ def _plan(state: AppState):
         json.loads(state.requirements_json),
         json.loads(state.ui_spec_json) if state.ui_spec_json else None,
     )
-    allocate_targets(stories, state.test_count, state.test_count_mode)
+    allocate_targets(stories, _target_count(state))
     return stories
 
 
@@ -544,13 +581,13 @@ def _work_plan_test_cases(state: AppState) -> str:
         raise JsonGenerationError("Il JSON dei requisiti non contiene requisiti.")
     lines = [
         f"{n}. {s.label} · {len(s.requirements)} requirements · "
-        f"{len((s.ui_spec or {}).get('screens') or [])} UI screens"
-        + (f" · {s.target} test cases requested" if s.target is not None else "")
+        f"{len((s.ui_spec or {}).get('screens') or [])} schermate UI"
+        + (f" · {s.target} casi di test richiesti" if s.target is not None else "")
         for n, s in enumerate(stories, start=1)
     ]
     state.test_cases_prompt = "\n".join(lines)
     with_ui = sum(1 for s in stories if s.ui_spec)
-    return f"{len(stories)} user stories · {with_ui} with UI screens"
+    return f"{len(stories)} User Story · {with_ui} con schermate UI"
 
 
 def _work_generate_test_cases(state: AppState, report: Callable[[str], None]) -> str:
@@ -565,39 +602,73 @@ def _work_generate_test_cases(state: AppState, report: Callable[[str], None]) ->
         json.loads(state.ui_spec_json) if state.ui_spec_json else None,
         _initiative_data(state),
         gemini,
-        state.test_count,
-        state.test_count_mode,
+        _target_count(state),
         on_status=report,
         instructions=state.test_instructions,
         titles_only=state.titles_only,
         screen_checks=state.screen_checks and bool(state.ui_spec_json),
     )
     state.test_cases_json = result.text
+    if result.uncovered:  # requirements without any test case, with the reason, in the Report
+        state.report_items.extend(result.uncovered)
+        save_report(state.report_items)
     if result.warnings:
         state.warnings.append(
-            f"Test cases: {len(result.warnings)} points to review:\n"
+            f"Casi di test: {len(result.warnings)} punti da rivedere:\n"
             + "\n".join(f"- {w}" for w in result.warnings)
         )
     cases = result.data["test_cases"]
     steps = sum(len(c["steps"]) for c in cases)
     screens = sum(1 for c in cases if c.get("origin") == "screen")
-    extra = [f"{screens} screen checks"] if screens else []
+    extra = [f"{screens} verifiche schermate"] if screens else []
+    if result.granulated:
+        extra.append(f"{result.granulated} casi ottenuti sgranulando")
+    checked = _verify_instructions(state, gemini, report, result)
+    added = result.instruction_actions.get("added") or []
+    removed = result.instruction_actions.get("removed") or []
+    if added or removed:  # cases added or removed because the user's instructions asked for it
+        extra.append(f"istruzioni: {len(added)} casi aggiunti, {len(removed)} rimossi")
+    if checked:
+        extra.append(f"verifica istruzioni: {checked}")
     failed = (
-        [f"{len(result.failed_stories)} user stories NOT generated (see the warnings)"]
+        [f"{len(result.failed_stories)} User Story NON generate (vedi gli avvisi)"]
         if result.failed_stories
         else []
     )
     return " · ".join(
         [
-            f"{len(cases) - screens} test cases",
+            f"{len(cases) - screens} casi di test",
             *extra,
-            "titles only (no steps)" if state.titles_only else f"{steps} steps",
-            f"{result.stories} user stories",
+            "solo titoli (senza step)" if state.titles_only else f"{steps} step",
+            f"{result.stories} User Story",
             *failed,
-            f"{result.calls} requests",
+            f"{result.calls} richieste",
             _elapsed(started),
         ]
     )
+
+
+def _verify_instructions(state: AppState, gemini, report: Callable[[str], None], result) -> str:
+    """Esito di ogni istruzione dell'utente nel Report (solo segnalazione); "" se non ce ne sono.
+
+    Un errore qui non ferma la generazione: la test list è già pronta.
+    """
+    if not state.test_instructions.strip():
+        return ""
+    try:
+        outcomes, _ = verify_instructions(
+            state.test_instructions, result.data["test_cases"], result.instruction_actions,
+            gemini, report,
+        )
+    except Exception as exc:
+        state.warnings.append(
+            f"Verifica delle istruzioni non riuscita ({type(exc).__name__}: {exc}): "
+            "controllale a mano nella test list."
+        )
+        return ""
+    state.report_items.extend(outcome_items(outcomes))
+    save_report(state.report_items)
+    return summarize(outcomes)
 
 
 def _work_boost(state: AppState, report: Callable[[str], None]) -> str:
@@ -609,8 +680,8 @@ def _work_boost(state: AppState, report: Callable[[str], None]) -> str:
     """
     state.boost_report_json = ""
     if not state.test_boost or state.titles_only:
-        return "Off · skipped"
-    report("Completing the cases below their step range…")
+        return "Disattivo · saltata"
+    report("Completamento dei casi sotto le soglie di step…")
     result, _ = run_boost(
         json.loads(state.test_cases_json),
         json.loads(state.ui_spec_json) if state.ui_spec_json else None,
@@ -619,9 +690,9 @@ def _work_boost(state: AppState, report: Callable[[str], None]) -> str:
     missed = [b for b in result.buckets if not b.met]
     if missed or result.warnings:
         state.warnings.append(
-            "Test Boost: the step distribution is NOT fully met.\n"
+            "Test Boost: le soglie minime di step NON sono state raggiunte del tutto.\n"
             + "\n".join(
-                f"- {b.bucket.label} steps: {b.actual} cases out of {b.target} required" for b in missed
+                f"- {b.bucket.label} step: {b.actual} casi su {b.target} richiesti" for b in missed
             )
             + ("\n" if missed and result.warnings else "")
             + "\n".join(f"- {w}" for w in result.warnings)
@@ -629,15 +700,15 @@ def _work_boost(state: AppState, report: Callable[[str], None]) -> str:
     return " · ".join(
         [
             bucket_summary(result),
-            f"{result.added_steps:,} steps added",
-            "distribution met" if result.met else "distribution NOT met",
+            f"{result.added_steps:,} step aggiunti",
+            "soglie rispettate" if result.met else "soglie NON rispettate",
         ]
     )
 
 
 def _work_export(state: AppState, report: Callable[[str], None]) -> str:
     """Stage 6: import the test cases into the XLSM template."""
-    report("Writing the Excel file…")
+    report("Scrittura del file Excel…")
     output_file = export_test_list()
     state.export_file = str(output_file)
     return f"{output_file.name} · {output_file.stat().st_size / 1024:,.0f} KB"

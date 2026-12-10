@@ -247,7 +247,7 @@ def test_the_empty_template_is_recognized_and_a_real_document_is_not():
     assert looks_like_empty_template(EMPTY_TEMPLATE)
     assert not looks_like_empty_template(REAL_DOCUMENT)
     inspection = inspect_document("modello.md", EMPTY_TEMPLATE.encode())
-    assert any("empty template" in w for w in inspection.warnings)
+    assert any("template vuoto" in w for w in inspection.warnings)
     assert inspect_document("vero.md", REAL_DOCUMENT.encode()).warnings == ()
 
 
@@ -258,7 +258,7 @@ def test_inspection_reports_size_images_and_problems():
 
     info = inspect_document("a.docx", _docx(build))
     assert info.images == 1 and info.characters > 50
-    assert "1 image" in info.summary and any("described by Gemini" in w for w in info.warnings)
+    assert "1 immagine" in info.summary and any("descritta da Gemini" in w for w in info.warnings)
 
     assert inspect_document("vuoto.xlsx", _xlsx(lambda wb: None)).error
     assert inspect_document("rotto.pdf", b"not a pdf").error
@@ -273,7 +273,7 @@ def test_scanned_pdf_is_flagged_and_will_be_read_by_gemini():
     writer.add_blank_page(200, 200)
     writer.write(buffer)
     info = inspect_document("scan.pdf", buffer.getvalue())
-    assert info.pages == 1 and any("scanned" in w for w in info.warnings)
+    assert info.pages == 1 and any("scansionato" in w for w in info.warnings)
 
 
 # ------------------------------------------------------------ image descriptions

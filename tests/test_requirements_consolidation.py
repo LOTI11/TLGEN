@@ -100,20 +100,43 @@ def test_no_readable_document_is_an_error():
 # ---------------------------------------------------------------- unioni
 
 
-def test_merge_keeps_markdown_metadata_and_position_and_traces_sources():
-    reqs = [_req("a.pdf", "A"), _req("x.md", "X"), _req("b.md", "B"), _req("c.docx", "C")]
+def test_merge_takes_the_metadata_of_the_highest_priority_source():
+    reqs = [
+        _req("a.pdf", "A", source="GENERALE"),
+        _req("x.md", "X", source="JIRA"),
+        _req("b.md", "B", source="CONFLUENCE"),
+        _req("c.docx", "C", source="GENERALE"),
+    ]
     result, removed, _ = apply_merges(reqs, _response([{"requirement_refs": ["R1", "R3"], "merged": _merged(), "reason": "r"}]))
     assert removed == 1
     assert [r["title"] for r in result] == ["Unito", "X", "C"]
     merged = result[0]
-    assert merged["source_id"] == "b.md"  # the .md takes precedence
+    assert merged["source_id"] == "b.md" and merged["source"] == "CONFLUENCE"
     assert merged["source_reference"] == "ref B"
     assert merged["epic_id"] == "E1"
     assert [m["source_id"] for m in merged["merged_from"]] == ["a.pdf", "b.md"]
     assert "merged_from" not in result[1]  # untouched requirements are identical
 
 
-def test_merge_without_markdown_uses_first_document():
+def test_confluence_beats_jira_and_jira_beats_general():
+    reqs = [_req("g.pdf", "G", source="GENERALE"), _req("j.md", "J", source="JIRA"), _req("c.md", "C", source="CONFLUENCE")]
+    for refs, expected in ((["R1", "R2"], "j.md"), (["R2", "R3"], "c.md"), (["R1", "R3"], "c.md")):
+        result, _, _ = apply_merges(reqs, _response([{"requirement_refs": refs, "merged": _merged(), "reason": "r"}]))
+        merged = next(r for r in result if "merged_from" in r)
+        assert merged["source_id"] == expected
+
+
+def test_merged_requirement_keeps_both_jira_and_confluence_ids():
+    reqs = [
+        _req("j.md", "J", source="JIRA", jira_id="ONP-1", confluence_id=None),
+        _req("c.md", "C", source="CONFLUENCE", jira_id=None, confluence_id="ONP-2"),
+    ]
+    result, _, _ = apply_merges(reqs, _response([{"requirement_refs": ["R1", "R2"], "merged": _merged(), "reason": "r"}]))
+    assert (result[0]["jira_id"], result[0]["confluence_id"]) == ("ONP-1", "ONP-2")
+    assert result[0]["source"] == "CONFLUENCE"
+
+
+def test_merge_without_priority_uses_first_document():
     reqs = [_req("a.pdf", "A"), _req("b.docx", "B")]
     result, _, _ = apply_merges(reqs, _response([{"requirement_refs": ["R2", "R1"], "merged": _merged(), "reason": "r"}]))
     assert len(result) == 1 and result[0]["source_id"] == "a.pdf"
@@ -239,7 +262,11 @@ class _FakeLlm:
 def test_consolidate_requirements_end_to_end(tmp_path):
     data = {
         "source_files": [{"file_name": "a.md"}, {"file_name": "b.pdf"}],
-        "requirements": [_req("a.md", "Annulla"), _req("b.pdf", "Cancella"), _req("b.pdf", "Altro")],
+        "requirements": [
+            _req("a.md", "Annulla", source="CONFLUENCE"),
+            _req("b.pdf", "Cancella", source="GENERALE"),
+            _req("b.pdf", "Altro", source="GENERALE"),
+        ],
     }
     entry = {
         "category": "conflitto_fonti",
@@ -248,8 +275,11 @@ def test_consolidate_requirements_end_to_end(tmp_path):
         "sources": ["a.md", "b.pdf"],
         "primary_value": "3",
         "other_value": "5",
-        "decision": "mantenuto il valore del .md",
-        "reason": "il .md è prioritario",
+        "primary_source": "a.md",
+        "other_source": "b.pdf",
+        "decision": "mantenuto il valore della User Story Confluence",
+        "reason": "Confluence è prioritaria",
+        "suggestion": "Verificare con l'analista",
     }
     llm = _FakeLlm(
         {
@@ -273,7 +303,10 @@ def test_consolidate_requirements_end_to_end(tmp_path):
     # the report names the FINAL requirement (title and document), not the model's text
     assert result.report[0]["requirement"] == "Unito"
     assert result.report[0]["requirement_source"] == "a.md"
+    assert (result.report[0]["primary_source"], result.report[0]["other_source"]) == ("a.md", "b.pdf")
+    assert result.report[0]["suggestion"] == "Verificare con l'analista"
     assert "R3" in llm.prompts[0]
+    assert '"source":"CONFLUENCE"' in llm.prompts[0].replace(" ", "")  # the origin reaches the model
 
 
 # ------------------------------------------------------------------ report
@@ -306,8 +339,11 @@ def test_report_falls_back_to_the_model_title_when_the_ref_is_unknown(tmp_path):
         "sources": ["b.pdf"],
         "primary_value": "",
         "other_value": "",
+        "primary_source": "",
+        "other_source": "",
         "decision": "d",
         "reason": "r",
+        "suggestion": "",
     }
     result = consolidate_requirements(
         data,

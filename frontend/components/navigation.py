@@ -9,7 +9,7 @@ from frontend.validation import validate_step
 
 
 def render_navigation(state: AppState, locked: bool = False) -> None:
-    """Back / Continue / Generate bar. ``locked`` disables Back (generation running)."""
+    """Barra Indietro / Continua / Genera. ``locked`` disattiva Indietro (generazione in corso)."""
     st.space("small")
     has_next = state.step != PROGRESS_STEP
     alignment = "distribute" if has_next else "left"
@@ -20,25 +20,25 @@ def render_navigation(state: AppState, locked: bool = False) -> None:
     ):
         # A different key while locked: the same slot is redrawn once the run ends.
         if st.button(
-            "Back",
+            "Indietro",
             icon=":material/arrow_back:",
             key="btn_back_locked" if locked else "btn_back",
             disabled=state.step == 0 or locked,
-            help="Available when the generation has finished." if locked else None,
+            help="Disponibile al termine della generazione." if locked else None,
         ):
             go_to(state.step - 1)
             st.rerun()
 
         if state.step == REVIEW_STEP:
             st.button(
-                "Generate Test List",
+                "Genera la Test List",
                 icon=":material/auto_awesome:",
                 key="btn_generate",
                 type="primary",
                 on_click=on_generate_clicked,
             )
         elif has_next and st.button(
-            "Continue",
+            "Continua",
             icon=":material/arrow_forward:",
             icon_position="right",
             key="btn_continue",
@@ -46,12 +46,19 @@ def render_navigation(state: AppState, locked: bool = False) -> None:
         ):
             errors = validate_step(state, state.step)
             if not errors:
+                state.documents_checked = False
                 go_to(state.step + 1)
                 st.rerun()
+            if state.step == 0 and not state.documents_checked:
+                state.documents_checked = True
+                st.rerun()  # redraw the screen: the notices about what is missing appear now
+
+    if state.step == 0 and state.documents_checked and not errors:
+        errors = validate_step(state, 0)
 
     if errors:
         st.error(
             "\n".join(f"- {message}" for message in errors),
-            title="Complete the required information",
+            title="Completa le informazioni obbligatorie",
             icon=":material/error:",
         )

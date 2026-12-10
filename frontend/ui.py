@@ -7,7 +7,7 @@ import re
 import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
 
-from frontend.config import INITIATIVE_LABELS
+from frontend.config import INITIATIVE_LABELS, INITIATIVE_REQUIRED
 
 
 def card(name: str) -> DeltaGenerator:
@@ -37,11 +37,17 @@ def labeled_value(container: DeltaGenerator, label: str, value: str) -> None:
         st.markdown(f"**{escaped}**")
 
 
-def initiative_grid() -> list[tuple[DeltaGenerator, str, str]]:
-    """Two-by-two grid for the initiative fields: (column, state key, label)."""
+def initiative_grid(mark_required: bool = False) -> list[tuple[DeltaGenerator, str, str]]:
+    """Grid for the initiative fields: (column, state key, label).
+
+    The required fields (name and ID) are the first row, the optional ones the second row.
+    ``mark_required`` adds an asterisk to the label of the required ones.
+    """
     fields = list(INITIATIVE_LABELS.items())
+    required = [f for f in fields if f[0] in INITIATIVE_REQUIRED]
+    optional = [f for f in fields if f[0] not in INITIATIVE_REQUIRED]
     cells: list[tuple[DeltaGenerator, str, str]] = []
-    for row in (fields[:2], fields[2:]):
-        for col, (key, label) in zip(st.columns(2, gap="large"), row):
-            cells.append((col, key, label))
+    for row in (required, optional):
+        for col, (key, label) in zip(st.columns(len(row), gap="large"), row):
+            cells.append((col, key, f"{label} *" if mark_required and key in INITIATIVE_REQUIRED else label))
     return cells

@@ -2,37 +2,37 @@
 
 from __future__ import annotations
 
-from frontend.config import INITIATIVE_LABELS
+from frontend.config import INITIATIVE_LABELS, INITIATIVE_REQUIRED
 from frontend.state import AppState
 
 __all__ = ["INITIATIVE_LABELS", "validate_step"]
 
 
 def selected_document_count(state: AppState) -> int:
-    """Selected user stories (the UI designs are optional and not counted)."""
+    """Selected requirements documents (the UI designs are optional and not counted)."""
     return len(state.uploaded_documents)
 
 
 def validate_documents(state: AppState) -> list[str]:
     if selected_document_count(state) == 0:
         return [
-            "Upload at least one requirements document (.md, .pdf, .docx, .xlsx): "
-            "the UI designs alone are not enough."
+            "Carica almeno un documento di requisiti (documento generale, User Story Jira o "
+            "User Story Confluence): i soli design UI non bastano."
         ]
     return []
 
 
 def validate_initiative(state: AppState) -> list[str]:
     return [
-        f"“{label}” is required."
+        f"“{label}” è obbligatorio."
         for key, label in INITIATIVE_LABELS.items()
-        if not state.initiative[key].strip()
+        if key in INITIATIVE_REQUIRED and not state.initiative[key].strip()
     ]
 
 
 def validate_test_data(state: AppState) -> list[str]:
-    if state.test_count < 1:
-        return ["Enter the number of tests required (at least 1)."]
+    if state.test_count_enabled and state.test_count < 1:
+        return ["Inserisci il numero di test desiderati (almeno 1) oppure disattiva l'opzione."]
     return []
 
 

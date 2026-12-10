@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import html
+import re
 from pathlib import Path
 
 import streamlit as st
 
 from frontend.documents import (
+    REQUIREMENT_GROUPS,
     UI_DESIGNS,
-    USER_STORIES,
     DocumentGroup,
     DocumentRef,
     format_size,
@@ -15,6 +17,8 @@ from frontend.documents import (
 from frontend.state import AppState
 from frontend.ui import card, step_title
 from services.document_inspection import DocumentInspection, inspect_document
+from services.ui_pdf_check import check_ui_pdf
+from services.source_origin import missing_id_warning
 
 _FILE_ICONS = {
     ".md": ":material/description:",
@@ -24,21 +28,37 @@ _FILE_ICONS = {
     ".pdf": ":material/picture_as_pdf:",
 }
 
-# Per group: box title, icon, caption, badge label and badge colour. The badge tells the
-# requirements files from the UI files wherever a file is listed.
+# Per group: box title, icon, caption, badge label and badge colour. The badge tells the three
+# kinds of requirements documents and the UI files apart wherever a file is listed.
 _GROUP_TEXT = {
-    "stories": (
-        "Requirements",
+    "general": (
+        "PDF, Word, Excel",
         ":material/description:",
-        "Required. The functional source of the requirements and of the test cases "
-        "(Markdown, PDF, Word and Excel documents are treated alike).",
-        "Requirements",
+        "Documenti dei requisiti non legati a una User Story: dei requisiti si identifica "
+        "solo la fonte.",
+        "PDF, Word, Excel",
         "blue",
     ),
+    "jira": (
+        "User Story Jira",
+        ":material/task_alt:",
+        "File .md (o PDF) delle User Story Jira. L'ID Jira si ricava dal nome del file "
+        "(es. ONP-12345).",
+        "Jira",
+        "orange",
+    ),
+    "confluence": (
+        "User Story Confluence",
+        ":material/article:",
+        "File .md (o PDF) delle User Story Confluence. L'ID Confluence si ricava dal nome del "
+        "file (es. ONP-12345).",
+        "Confluence",
+        "green",
+    ),
     "ui": (
-        "UI designs",
+        "Design UI",
         ":material/palette:",
-        "Optional. Screens exported from Figma: several PNG and PDF files are analyzed together.",
+        "Facoltativo. Schermate esportate da Figma: più file PNG e PDF vengono analizzati insieme.",
         "UI",
         "violet",
     ),
@@ -50,12 +70,19 @@ def _icon(name: str) -> str:
 
 
 def _prefix(group: DocumentGroup) -> str:
-    """Widget-key prefix: none for the requirements, ``ui_`` for the UI designs."""
-    return "" if group is USER_STORIES else f"{group.key}_"
+    """Widget-key prefix of the group (one per upload box)."""
+    return f"{group.key}_"
 
 
-def group_badge(group: DocumentGroup) -> None:
+# Label of a general document: its file format, not the generic group name.
+_FORMAT_LABELS = {".pdf": "PDF", ".docx": "Word", ".xlsx": "Excel"}
+
+
+def group_badge(group: DocumentGroup, name: str | None = None) -> None:
+    """Badge of a group; for a general document ``name`` shows its format (PDF, Word, Excel)."""
     _, icon, _, label, color = _GROUP_TEXT[group.key]
+    if name is not None and group.key == "general":
+        label = _FORMAT_LABELS.get(Path(name).suffix.lower(), label)
     st.badge(label, icon=icon, color=color)
 
 
@@ -63,16 +90,52 @@ def render_documents_table(docs: list[DocumentRef]) -> None:
     st.dataframe(
         [
             {
-                "Document": d.name,
-                "Type": Path(d.name).suffix.lstrip(".").upper(),
-                "Size": format_size(d.size_bytes),
+                "Documento": d.name,
+                "Tipo": Path(d.name).suffix.lstrip(".").upper(),
+                "Dimensione": format_size(d.size_bytes),
             }
             for d in docs
         ],
         hide_index=True,
         width="stretch",
-        alt="Table of the selected documents with type and size",
+        alt="Tabella dei documenti selezionati con tipo e dimensione",
     )
+
+
+# ---------------------------------------------------------------- banner and file notes
+
+_NOTE_GLYPHS = {"error": "!", "warning": "!"}
+
+
+def _note_html(kind: str, text: str, css_class: str) -> str:
+    """Single self-contained block: coloured dot with the glyph + text, vertically centred."""
+    safe = html.escape(text)
+    safe = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", safe)
+    return (
+        f'<div class="tl-note {css_class} {kind}" role="alert">'
+        f'<span class="tl-note-dot" aria-hidden="true">{_NOTE_GLYPHS[kind]}</span>'
+        f'<span class="tl-note-text">{safe}</span></div>'
+    )
+
+
+def _banner(key: str, text: str) -> None:
+    """Soft red notice for a missing kind of document (styled in styles.css)."""
+    st.html(_note_html("error", text, "tl-banner"))
+
+
+def _file_note(container, kind: str, key: str, text: str) -> None:
+    """Problem of a single file ("error" or "warning"), readable but not dominant."""
+    container.html(_note_html(kind, text, "tl-filenote"))
+
+
+def _ui_pdf_problem(state: AppState, doc: DocumentRef) -> str | None:
+    """Message when a PDF uploaded as UI design has no images or vector graphics (checked once)."""
+    if Path(doc.name).suffix.lower() != ".pdf":
+        return None
+    key = f"ui:{doc.name}"
+    if key not in state.inspections:
+        state.inspections[key] = check_ui_pdf(UI_DESIGNS.uploaded(state)[doc.name])
+    return state.inspections[key].message or None
 
 
 # ---------------------------------------------------------------- input boxes
@@ -87,7 +150,10 @@ def _store_uploads(state: AppState, group: DocumentGroup) -> None:
     uploaded = group.uploaded(state)
     for f in files:
         uploaded[f.name] = f.getvalue()
+        if group.origin is not None:  # the box a file is dropped into decides its origin
+            state.document_origins[f.name] = group.origin.value
         state.inspections.pop(f.name, None)  # a new file with the same name: check it again
+        state.inspections.pop(f"ui:{f.name}", None)
     # Reset the widget; the files now live in the state and in the selected list.
     setattr(state, group.nonce_attr, getattr(state, group.nonce_attr) + 1)
 
@@ -101,7 +167,7 @@ def _render_input_box(state: AppState, group: DocumentGroup) -> None:
             group_badge(group)
         st.caption(caption)
         st.file_uploader(
-            f"Upload {title.lower()} (" + ", ".join(f".{e}" for e in group.extensions) + ")",
+            f"Carica {title.lower()} (" + ", ".join(f".{e}" for e in group.extensions) + ")",
             type=list(group.extensions),
             accept_multiple_files=True,
             key=_uploader_key(state, group),
@@ -116,13 +182,16 @@ def _render_input_box(state: AppState, group: DocumentGroup) -> None:
 def _remove(state: AppState, group: DocumentGroup, ref: DocumentRef) -> None:
     """Callback of the Remove button: drop an uploaded document."""
     group.uploaded(state).pop(ref.name, None)
-    if group is USER_STORIES:
+    if group.is_requirements:
+        state.document_origins.pop(ref.name, None)
         state.inspections.pop(ref.name, None)
+    else:
+        state.inspections.pop(f"ui:{ref.name}", None)
 
 
 def _inspection(state: AppState, group: DocumentGroup, doc: DocumentRef) -> DocumentInspection | None:
     """Local check of a requirements document (computed once, right after the upload)."""
-    if group is not USER_STORIES:
+    if not group.is_requirements:
         return None
     if doc.name not in state.inspections:
         state.inspections[doc.name] = inspect_document(doc.name, group.uploaded(state)[doc.name])
@@ -134,64 +203,79 @@ def _render_selected_rows(state: AppState, group: DocumentGroup, docs: list[Docu
         with st.container(key=f"docrow-{_prefix(group)}selected-{index}"):
             name_col, info_col, btn_col = st.columns([6, 3, 1.6], vertical_alignment="center")
             name_col.write(f"{_icon(doc.name)} {doc.name}")
+            note_key = f"{_prefix(group)}{index}"
             inspection = _inspection(state, group, doc)
+            if inspection is not None and inspection.summary:
+                name_col.caption(inspection.summary)
+            if group.origin is not None and (warning := missing_id_warning(doc.name, group.origin)):
+                _file_note(name_col, "warning", f"{note_key}-id", warning)
             if inspection is not None:
-                if inspection.summary:
-                    name_col.caption(inspection.summary)
                 if inspection.error:
-                    name_col.caption(f":red[:material/error:] {inspection.error} It will be left out.")
-                for warning in inspection.warnings:
-                    name_col.caption(f":orange[:material/warning:] {warning}")
+                    _file_note(name_col, "error", f"{note_key}-err", f"{inspection.error} Verrà escluso.")
+                for n, warning in enumerate(inspection.warnings):
+                    _file_note(name_col, "warning", f"{note_key}-w{n}", warning)
+            if group is UI_DESIGNS and (problem := _ui_pdf_problem(state, doc)):
+                _file_note(name_col, "warning", f"{note_key}-ui", problem)
             with info_col, st.container(horizontal=True, vertical_alignment="center"):
-                group_badge(group)
+                group_badge(group, doc.name)
                 st.caption(format_size(doc.size_bytes))
             btn_col.button(
-                "Remove",
+                "Rimuovi",
                 key=f"{_prefix(group)}rm_upload_{doc.name}",
                 icon=":material/close:",
                 type="tertiary",
-                help=f"Remove {doc.name}",
+                help=f"Rimuovi {doc.name}",
                 on_click=_remove,
                 args=(state, group, doc),
             )
 
 
 def _render_selected(state: AppState) -> None:
-    stories = selected_documents(state, group=USER_STORIES)
     designs = selected_documents(state, group=UI_DESIGNS)
+    by_group = [(group, selected_documents(state, group=group)) for group in REQUIREMENT_GROUPS]
+    total = sum(len(docs) for _, docs in by_group)
     with card("selected"):
         with st.container(horizontal=True, vertical_alignment="center"):
-            st.markdown("#### Selected documents")
+            st.markdown("#### Documenti selezionati")
             st.space("stretch")
+            for group, docs in by_group:
+                _, icon, _, label, color = _GROUP_TEXT[group.key]
+                st.badge(f"{len(docs)} {label}", icon=icon, color=color if docs else "gray")
             st.badge(
-                f"{len(stories)} requirements {'document' if len(stories) == 1 else 'documents'}",
-                icon=":material/description:",
-                color="blue" if stories else "gray",
-            )
-            st.badge(
-                f"{len(designs)} UI {'design' if len(designs) == 1 else 'designs'}",
+                f"{len(designs)} design UI",
                 icon=":material/palette:",
                 color="violet" if designs else "gray",
             )
-        if not stories and not designs:
-            st.caption("No documents uploaded. Upload at least one requirements document.")
+        if not total and not designs:
+            st.caption("Nessun documento caricato. Carica almeno un documento di requisiti.")
             return
-        _render_selected_rows(state, USER_STORIES, stories)
+        for group, docs in by_group:
+            _render_selected_rows(state, group, docs)
         _render_selected_rows(state, UI_DESIGNS, designs)
-        if not designs:
-            st.caption("No UI designs: the test cases will use the requirements only.")
 
 
 def render_documents_step(state: AppState) -> None:
     step_title(
-        "Documents",
+        "Documenti",
         ":material/folder_open:",
-        "Upload the requirements documents and, optionally, the UI designs used to generate the Test List.",
+        "Carica i documenti dei requisiti (generali, User Story Jira, User Story Confluence) e, "
+        "facoltativamente, i design UI usati per generare la Test List.",
     )
-    stories_col, ui_col = st.columns(2, gap="large")
-    with stories_col:
-        _render_input_box(state, USER_STORIES)
-    with ui_col:
-        _render_input_box(state, UI_DESIGNS)
+    if state.documents_checked and not state.uploaded_documents:
+        _banner(
+            "requirements",
+            "**Nessun documento di requisiti.** Carica almeno un documento generale o una "
+            "User Story Jira o Confluence: senza requisiti non si può generare la Test List.",
+        )
+    if state.documents_checked and not state.uploaded_ui:
+        _banner(
+            "ui",
+            "**Nessun design UI.** Senza design i casi di test useranno solo i requisiti.",
+        )
+    columns = st.columns(len(REQUIREMENT_GROUPS), gap="large")
+    for column, group in zip(columns, REQUIREMENT_GROUPS):
+        with column:
+            _render_input_box(state, group)
+    _render_input_box(state, UI_DESIGNS)
     # Drawn after the boxes so it reflects the uploads of this run.
     _render_selected(state)

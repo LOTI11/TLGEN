@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from frontend.components.initiative_step import render_initiative_card
+from frontend.components.poste_plugin import render_poste_section
 from frontend.components.test_data_step import (
+    render_test_count_card,
     render_test_data_card,
     render_test_instructions_card,
 )
@@ -10,12 +11,13 @@ from frontend.ui import step_title
 
 
 def render_setup_step(state: AppState) -> None:
-    """Screen 2: the initiative, the number of tests and how to set the tests up."""
+    """Screen 2: the core settings first, then the client plugin section (🧩)."""
     step_title(
-        "Initiative & Tests",
+        "Iniziativa e test",
         ":material/assignment:",
-        "Describe the initiative, how many tests it requires and how they should be set up.",
+        "Imposta quanti test generare, come generarli e, per il cliente, i dati dell'iniziativa.",
     )
-    render_initiative_card(state)
+    render_test_count_card(state)
     render_test_data_card(state)
     render_test_instructions_card(state)
+    render_poste_section(state)

@@ -37,11 +37,13 @@ from models.TestCase import StepType, TestCase
 from models.llm_schemas import (
     CaseKind,
     DetailCase,
+    InstructionActionsResponse,
     DetailResponse,
     OutlineCase,
     OutlineResponse,
     ScreenChecksResponse,
 )
+from services.processing_report import make_item
 from services.json_generation import (
     DATA_INPUT,
     TEST_CASES_JSON_FILE,
@@ -52,10 +54,11 @@ from services.json_generation import (
 )
 from services.llm_types import JsonLlmClient, StatusCallback
 from services.prompt_builder import (
-    COUNT_MODE_PRECISE,
     TEST_CASES_PROMPT_DIR,
     InitiativeData,
     build_detail_prompt,
+    build_granular_prompt,
+    build_instruction_actions_prompt,
     build_outline_prompt,
     build_screen_checks_prompt,
 )
@@ -68,6 +71,10 @@ SCREENS_THINKING_BUDGET = 4096
 DETAIL_BATCH_SIZE = 5
 # Nuovi tentativi per un caso che non rispetta lo standard.
 MAX_FIX_ATTEMPTS = 2
+# Sgranulatura: se i casi sono meno del numero desiderato si chiedono altri casi spezzando quelli
+# raggruppati. Al massimo GRANULAR_ROUNDS giri per user story, GRANULAR_BATCH casi per giro.
+GRANULAR_ROUNDS = 4
+GRANULAR_BATCH = 60
 
 TEST_CASES_RAW_DIR = DATA_INPUT / "testCasesRaw"
 TEST_CASES_PARTIAL_FILE = DATA_INPUT / "jsonAI" / "test_cases_partial.json"
@@ -99,7 +106,7 @@ class UserStory:
     source_id: str
     requirements: list[dict[str, Any]]  # requisiti originali, nell'ordine del JSON
     ui_spec: dict[str, Any] | None = None
-    target: int | None = None  # casi richiesti (solo modalità preciso)
+    target: int | None = None  # casi desiderati per questa user story (None = decide il modello)
 
     @property
     def label(self) -> str:
@@ -142,24 +149,6 @@ def normalize_title(title: str) -> str:
 def screen_key(screen: Mapping[str, Any]) -> str:
     """Identità di una schermata: la stessa schermata collegata a più documenti ha la stessa chiave."""
     return hashlib.sha1(json.dumps(screen, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-
-
-def trim_to_target(outline: list[tuple[int, OutlineCase]], target: int) -> list[tuple[int, OutlineCase]]:
-    """Porta l'elenco a ``target`` casi togliendo i casi in eccesso dai requisiti che ne hanno di più.
-
-    Non toglie mai l'ultimo caso di un requisito: la copertura ha la precedenza sul numero.
-    """
-    items = list(outline)
-    while len(items) > target:
-        counts: dict[int, int] = {}
-        for index, _ in items:
-            counts[index] = counts.get(index, 0) + 1
-        crowded = max(counts, key=lambda i: (counts[i], i))
-        if counts[crowded] <= 1:
-            break
-        last = max(n for n, (index, _) in enumerate(items) if index == crowded)
-        del items[last]
-    return items
 
 
 def use_case_name(source_id: str) -> str:
@@ -251,15 +240,15 @@ def plan_user_stories(
     return list(stories.values())
 
 
-def allocate_targets(stories: Sequence[UserStory], total: int | None, mode: str) -> None:
-    """Modalità preciso: ripartisce ``total`` tra le user story in base alla complessità.
+def allocate_targets(stories: Sequence[UserStory], total: int | None) -> None:
+    """Con un numero desiderato: lo ripartisce tra le user story in base alla complessità.
 
     Metodo dei resti più grandi (la somma è sempre ``total``); se il numero lo
     consente ogni user story ha almeno un caso.
     """
     for story in stories:
         story.target = None
-    if mode != COUNT_MODE_PRECISE or not total or total < 1 or not stories:
+    if not total or total < 1 or not stories:
         return
     minimum = 1 if total >= len(stories) else 0
     remaining = total - minimum * len(stories)
@@ -338,6 +327,7 @@ class _Case:
     outline: OutlineCase
     detail: DetailCase | None = None
     issues: list[str] = field(default_factory=list)
+    origin: str | None = None  # "instructions": caso aggiunto da un'istruzione dell'utente
     screen: str | None = None  # nome (e stato) della schermata verificata, solo per i casi UI
 
     def payload(self, story: UserStory) -> dict[str, Any]:
@@ -363,6 +353,24 @@ class GenerationReport:
     calls: int
     warnings: list[str]
     failed_stories: list[str] = field(default_factory=list)
+    # Requisiti senza nessun caso di test, come voci del Report (requisito, fonte, motivo, suggerimento).
+    uncovered: list[dict[str, Any]] = field(default_factory=list)
+    # Casi aggiunti/tolti per le istruzioni dell'utente: {"added": [titoli], "removed": [...], "notes": [...]}.
+    instruction_actions: dict[str, Any] = field(default_factory=dict)
+    # Casi ottenuti spezzando quelli raggruppati per avvicinarsi al numero desiderato.
+    granulated: int = 0
+
+
+# Il "documento" dei casi aggiunti dalle istruzioni (non derivano da nessun requisito reale).
+INSTRUCTIONS_SOURCE = "Istruzioni utente"
+INSTRUCTIONS_REQUIREMENT_TITLE = "Istruzioni dell'utente"
+
+
+NO_REASON_TEXT = "Il modello non ha generato nessun caso di test per questo requisito."
+NO_SUGGESTION_TEXT = (
+    "Controlla che il requisito abbia una descrizione e criteri di accettazione verificabili, "
+    "poi rigenera."
+)
 
 
 class TestListGenerator:
@@ -399,6 +407,10 @@ class TestListGenerator:
         self.partial_file = partial_file
         self.calls = 0
         self.warnings: list[str] = []
+        self.uncovered: list[dict[str, Any]] = []
+        self.granulated = 0
+        # Motivo indicato dal modello per un requisito non coperto: (user story, indice) -> (motivo, suggerimento).
+        self._not_covered_reasons: dict[tuple[str, int], tuple[str, str]] = {}
         for directory in (prompt_dir, raw_dir):
             if directory is not None and directory.is_dir():
                 for old in directory.glob("*.*"):
@@ -426,26 +438,41 @@ class TestListGenerator:
         indexes: Sequence[int],
         known_titles: Sequence[str],
         target: int | None,
+        granular: tuple[list[dict[str, Any]], int] | None = None,
     ) -> list[tuple[int, OutlineCase]]:
+        """Elenco dei casi; con ``granular`` = (casi esistenti, quanti ne servono) li ottiene spezzando."""
         refs = {story.ref(i): i for i in indexes}
 
         def run(subset: Sequence[int]) -> list[tuple[int, OutlineCase]]:
             subset_target = (
                 max(1, round(target * len(subset) / len(indexes))) if target else None
             )
-            prompt_file, raw_file = self._files(number, "elenco")
-            prompt = build_outline_prompt(
-                story.payload(subset),
-                story.ui_spec,
-                known_titles,
-                subset_target,
-                output_file=prompt_file,
-                instructions=self.instructions,
-            )
+            prompt_file, raw_file = self._files(number, "sgranulatura" if granular else "elenco")
+            if granular:
+                prompt = build_granular_prompt(
+                    story.payload(subset),
+                    story.ui_spec,
+                    granular[0],
+                    known_titles,
+                    granular[1],
+                    output_file=prompt_file,
+                    instructions=self.instructions,
+                )
+            else:
+                prompt = build_outline_prompt(
+                    story.payload(subset),
+                    story.ui_spec,
+                    known_titles,
+                    subset_target,
+                    output_file=prompt_file,
+                    instructions=self.instructions,
+                )
             allowed = {story.ref(i) for i in subset}
             parsed: list[OutlineCase] = []
 
             def check(data: Any) -> None:
+                if isinstance(data, dict):
+                    data.setdefault("not_covered", [])  # risposte senza il campo (vecchie o di test)
                 try:
                     response = OutlineResponse.model_validate(data)
                 except ValidationError as exc:
@@ -463,6 +490,13 @@ class TestListGenerator:
                 if any(not c.test_case_title.strip() for c in response.test_cases):
                     raise JsonGenerationError("caso senza titolo")
                 parsed[:] = response.test_cases
+                for entry in response.not_covered:
+                    ref = next(iter(re.findall(r"R\d+", entry.requirement_ref)), "")
+                    if ref in allowed:
+                        self._not_covered_reasons[(story.source_id, refs[ref])] = (
+                            entry.reason.strip(),
+                            entry.suggestion.strip(),
+                        )
 
             request_json(
                 self.llm,
@@ -480,9 +514,67 @@ class TestListGenerator:
 
     def _split_message(self, what: str):
         def message(first: int, second: int) -> None:
-            self._status(f"Response too long: splitting the {what} into {first} + {second}…")
+            self._status(f"Risposta troppo lunga: {what} divisi in {first} + {second}…")
 
         return message
+
+    def _granulate(
+        self,
+        story: UserStory,
+        number: int,
+        indexes: Sequence[int],
+        outline: list[tuple[int, OutlineCase]],
+        known_titles: Sequence[str],
+        prefix: str,
+    ) -> list[tuple[int, OutlineCase]]:
+        """Numero desiderato non raggiunto: altri casi spezzando quelli raggruppati.
+
+        Solo con un numero desiderato. Ogni giro chiede al modello i casi mancanti (al
+        massimo ``GRANULAR_BATCH``) mostrandogli quelli già individuati; i titoli già usati
+        si scartano. Si ferma al numero, dopo ``GRANULAR_ROUNDS`` giri o quando il modello non
+        trova altro: la copertura e l'assenza di duplicati restano più importanti del numero.
+        """
+        target = story.target
+        if not target or not indexes:
+            return outline
+        outline = list(outline)
+        for round_number in range(1, GRANULAR_ROUNDS + 1):
+            missing = target - len(outline)
+            if missing <= 0:
+                break
+            asked = min(missing, GRANULAR_BATCH)
+            self._status(
+                f"{prefix} · sgranulatura dei casi ({len(outline)} su {target}), giro {round_number}…"
+            )
+            titles = list(known_titles) + [c.test_case_title for _, c in outline]
+            existing = [
+                {
+                    "requirement": story.ref(index),
+                    "title": case.test_case_title,
+                    "conditions": case.covered_conditions,
+                }
+                for index, case in outline
+            ]
+            try:
+                proposed = self._outline(story, number, indexes, titles, None, granular=(existing, asked))
+            except Exception as exc:  # the cases already found must not be lost for this
+                self.warnings.append(
+                    f"{story.label}: sgranulatura dei casi non riuscita ({type(exc).__name__}: {exc})."
+                )
+                break
+            seen = {normalize_title(t) for t in titles}
+            fresh: list[tuple[int, OutlineCase]] = []
+            for index, case in proposed:
+                key = normalize_title(case.test_case_title)
+                if key not in seen:
+                    seen.add(key)
+                    fresh.append((index, case))
+            fresh = fresh[:asked]
+            outline += fresh
+            self.granulated += len(fresh)
+            if len(fresh) < max(1, asked // 10):
+                break  # the model has no more distinct conditions to split
+        return outline
 
     # ---------------------------------------------------- verifiche delle schermate
 
@@ -549,7 +641,7 @@ class TestListGenerator:
         # One case per screen is the rule: the screens the model left out get one more try.
         missing = [ref for ref in labels if ref not in {c.screen_ref.strip() for c in answered}]
         if missing:
-            self._status(f"US {number} · screen checks for {len(missing)} skipped screens…")
+            self._status(f"US {number} · verifiche schermate per {len(missing)} schermate saltate…")
             retry = split_on_truncation(missing, run, on_split=self._split_message("screens"))
             answered += [item for part in retry for item in part]
             still = [ref for ref in labels if ref not in {c.screen_ref.strip() for c in answered}]
@@ -628,8 +720,8 @@ class TestListGenerator:
             if not case.issues:
                 return
             self._status(
-                f"US {number} · fixing '{case.outline.test_case_title}' "
-                f"(attempt {attempt}/{MAX_FIX_ATTEMPTS})…"
+                f"US {number} · correzione di '{case.outline.test_case_title}' "
+                f"(tentativo {attempt}/{MAX_FIX_ATTEMPTS})…"
             )
             best_detail, best_issues = case.detail, case.issues
             self._detail(story, number, [case], [f"{case.ref}: {i}" for i in best_issues])
@@ -648,7 +740,7 @@ class TestListGenerator:
             raise JsonGenerationError(f"caso senza dettaglio: {case.outline.test_case_title}")
         test_case = TestCase(
             initiative_id=str(requirement.get("iniziativa_id") or ""),
-            application_module=None,
+            application_module=self.initiative.application_module.strip() or None,
             user_requirement_id=requirement.get("user_requirement_id"),
             id1=None,
             macro_area=self.initiative.name.strip() or None,
@@ -682,41 +774,44 @@ class TestListGenerator:
         if screen:  # non nel modello TestCase: serve a contare e distinguere le verifiche di schermata
             data["origin"] = "screen"
             data["screen"] = case.screen
+        elif case.origin:  # caso aggiunto da un'istruzione dell'utente
+            data["origin"] = case.origin
         return data
 
     # -------------------------------------------------------------- esecuzione
 
     def _story(
-        self, story: UserStory, number: int, total: int, known_titles: list[str], precise: bool
+        self, story: UserStory, number: int, total: int, known_titles: list[str]
     ) -> list[dict[str, Any]]:
         """Fase A e fase B di una user story; restituisce i suoi casi completi."""
         prefix = f"US {number}/{total} · {story.label}"
-        self._status(f"{prefix} · case list…")
+        self._status(f"{prefix} · elenco dei casi…")
         indexes = list(range(len(story.requirements)))
         outline = self._outline(story, number, indexes, known_titles, story.target)
 
-        # Copertura: ogni requisito deve avere almeno un caso (non in modalità preciso,
-        # dove il numero può non bastare).
+        # Copertura: ogni requisito deve avere almeno un caso, anche se il numero desiderato
+        # viene superato. Una richiesta in più chiede i casi dei requisiti rimasti scoperti.
         missing = [i for i in indexes if all(i != idx for idx, _ in outline)]
-        if missing and not precise:
-            self._status(f"{prefix} · case list for {len(missing)} uncovered requirements…")
+        if missing:
+            self._status(f"{prefix} · elenco dei casi per {len(missing)} requisiti non coperti…")
             titles = known_titles + [c.test_case_title for _, c in outline]
             outline += self._outline(story, number, missing, titles, None)
             missing = [i for i in indexes if all(i != idx for idx, _ in outline)]
-        # Preciso: ogni requisito ha comunque almeno un caso, se la quota lo consente. Una richiesta
-        # in più chiede un caso per ogni requisito scoperto; se il totale supera la quota, i casi
-        # in eccesso si tolgono dai requisiti che ne hanno di più.
-        if missing and precise and story.target and story.target >= len(indexes):
-            self._status(f"{prefix} · case list for {len(missing)} uncovered requirements (precise)…")
-            titles = known_titles + [c.test_case_title for _, c in outline]
-            outline += self._outline(story, number, missing, titles, len(missing))
-            outline = trim_to_target(outline, story.target)
-            missing = [i for i in indexes if all(i != idx for idx, _ in outline)]
         for i in missing:
-            self.warnings.append(
-                f"{story.label}: nessun caso di test per il requisito "
-                f"'{story.requirements[i].get('title')}'."
+            requirement = story.requirements[i]
+            reason, suggestion = self._not_covered_reasons.get((story.source_id, i), ("", ""))
+            self.uncovered.append(
+                make_item(
+                    "requisito_non_coperto",
+                    requirement=str(requirement.get("title") or ""),
+                    requirement_source=str(requirement.get("source_id") or ""),
+                    sources=[str(requirement.get("source_id") or "")],
+                    decision="Nessun caso di test generato",
+                    reason=reason or NO_REASON_TEXT,
+                    suggestion=suggestion or NO_SUGGESTION_TEXT,
+                )
             )
+        outline = self._granulate(story, number, indexes, outline, known_titles, prefix)
         # Casi univoci: un titolo identico a uno già generato (anche da un altro documento) non
         # si riscrive.
         unique: list[tuple[int, OutlineCase]] = []
@@ -733,7 +828,7 @@ class TestListGenerator:
 
         cases = [_Case(f"C{n}", index, item) for n, (index, item) in enumerate(outline, start=1)]
         if self.screen_checks and story.ui_spec:
-            self._status(f"{prefix} · screen checks…")
+            self._status(f"{prefix} · verifiche schermate…")
             try:
                 titles = known_titles + [c.outline.test_case_title for c in cases]
                 screens = self._screen_checks(story, number, titles, len(cases) + 1)
@@ -754,7 +849,7 @@ class TestListGenerator:
         for start in range(0, len(cases), DETAIL_BATCH_SIZE):
             batch = cases[start : start + DETAIL_BATCH_SIZE]
             self._status(
-                f"{prefix} · steps for cases {start + 1}-{start + len(batch)} of {len(cases)}…"
+                f"{prefix} · step dei casi {start + 1}-{start + len(batch)} di {len(cases)}…"
             )
             self._detail(story, number, batch)
         result = []
@@ -768,24 +863,132 @@ class TestListGenerator:
         known_titles += [c.outline.test_case_title for c in cases]
         return result
 
+    # ------------------------------------------------------ istruzioni: aggiungi / togli casi
+
+    def _apply_instructions(
+        self, test_cases: list[dict[str, Any]], stories: Sequence[UserStory]
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Una richiesta globale: casi da aggiungere o togliere perché le istruzioni lo chiedono.
+
+        Si fa una volta sola, dopo tutte le user story, sull'elenco completo (le istruzioni
+        come "aggiungi 5 casi dummy" valgono per la test list, non per ogni user story). I casi
+        aggiunti non derivano da un requisito: passano comunque dalla fase B per gli step.
+        """
+        actions: dict[str, Any] = {"added": [], "removed": [], "notes": []}
+        number = len(stories) + 1
+        self._status("Istruzioni · casi da aggiungere o togliere…")
+        listing = [
+            {"ref": f"T{n}", "test_case_title": c.get("test_case_title"),
+             "requirement": c.get("test_case_macro_funzionalita") or c.get("requirement_use_case")}
+            for n, c in enumerate(test_cases, start=1)
+        ]
+        prompt_file, raw_file = self._files(number, "istruzioni")
+        prompt = build_instruction_actions_prompt(self.instructions, listing, output_file=prompt_file)
+        parsed: list[InstructionActionsResponse] = []
+
+        def check(data: Any) -> None:
+            try:
+                response = InstructionActionsResponse.model_validate(data)
+            except ValidationError as exc:
+                raise JsonGenerationError(f"istruzioni non valide: {exc}") from exc
+            if any(not c.test_case_title.strip() for c in response.add):
+                raise JsonGenerationError("caso aggiunto senza titolo")
+            parsed[:] = [response]
+
+        request_json(
+            self.llm, prompt, schema=InstructionActionsResponse,
+            thinking_budget=OUTLINE_THINKING_BUDGET, raw_file=raw_file, check=check,
+            on_status=self.on_status,
+        )
+        response = parsed[0]
+        actions["notes"] = [n.strip() for n in response.notes if n.strip()]
+
+        refs = {f"T{n}": n - 1 for n in range(1, len(test_cases) + 1)}
+        removed: dict[int, str] = {}
+        for item in response.remove:
+            index = refs.get(item.case_ref.strip())
+            if index is not None and index not in removed:
+                removed[index] = item.reason.strip()
+        kept = [c for i, c in enumerate(test_cases) if i not in removed]
+        actions["removed"] = [
+            {"test_case_title": test_cases[i].get("test_case_title"), "reason": reason}
+            for i, reason in sorted(removed.items())
+        ]
+
+        new_cases: list[_Case] = []
+        for item in response.add:
+            key = normalize_title(item.test_case_title)
+            if key in self._seen_titles:
+                self.duplicates += 1
+                continue
+            self._seen_titles.add(key)
+            item.requirement_ref = "R1"
+            new_cases.append(_Case(f"C{len(new_cases) + 1}", 0, item, origin="instructions"))
+        if new_cases:
+            first = stories[0].requirements[0] if stories and stories[0].requirements else {}
+            story = UserStory(
+                INSTRUCTIONS_SOURCE,
+                [
+                    {
+                        "source_id": INSTRUCTIONS_SOURCE,
+                        "title": INSTRUCTIONS_REQUIREMENT_TITLE,
+                        "description": self.instructions.strip()[:2000],
+                        "acceptance_criteria": [],
+                        "business_rules": [],
+                        "systems": [],
+                        "platforms": [],
+                        "iniziativa_id": first.get("iniziativa_id"),
+                        "epic_id": first.get("epic_id"),
+                        "user_requirement_id": first.get("user_requirement_id"),
+                    }
+                ],
+            )
+            if not self.titles_only:
+                for start in range(0, len(new_cases), DETAIL_BATCH_SIZE):
+                    batch = new_cases[start : start + DETAIL_BATCH_SIZE]
+                    self._status(
+                        f"Istruzioni · step dei casi {start + 1}-{start + len(batch)} di {len(new_cases)}…"
+                    )
+                    self._detail(story, number, batch)
+                for case in new_cases:
+                    self._fix(story, number, case)
+                    if case.issues:
+                        self.warnings.append(
+                            f"{story.label} · '{case.outline.test_case_title}': " + "; ".join(case.issues)
+                        )
+            kept += [self._test_case(story, case) for case in new_cases]
+            actions["added"] = [c.outline.test_case_title for c in new_cases]
+        return kept, actions
+
     def run(
         self,
         stories: Sequence[UserStory],
         json_file: Path = TEST_CASES_JSON_FILE,
-        precise: bool = False,
     ) -> GenerationReport:
         known_titles: list[str] = []
         test_cases: list[dict[str, Any]] = []
         failed: list[str] = []
         for number, story in enumerate(stories, start=1):
             try:
-                test_cases += self._story(story, number, len(stories), known_titles, precise)
+                test_cases += self._story(story, number, len(stories), known_titles)
             except Exception as exc:  # one user story must not stop the others
                 failed.append(story.label)
                 self.warnings.insert(
                     0,
                     f"USER STORY NON GENERATA: {story.label} ({type(exc).__name__}: {exc}). "
                     "La test list non contiene i suoi casi: rigenera.",
+                )
+            if self.partial_file is not None:
+                save_json({"test_cases": test_cases}, self.partial_file)
+
+        instruction_actions: dict[str, Any] = {}
+        if self.instructions.strip() and test_cases:
+            try:
+                test_cases, instruction_actions = self._apply_instructions(test_cases, stories)
+            except Exception as exc:  # the generated list must not be lost for this
+                self.warnings.append(
+                    "Istruzioni di aggiunta o rimozione dei casi non applicate "
+                    f"({type(exc).__name__}: {exc})."
                 )
             if self.partial_file is not None:
                 save_json({"test_cases": test_cases}, self.partial_file)
@@ -801,7 +1004,8 @@ class TestListGenerator:
             )
         data = {"test_cases": test_cases}
         return GenerationReport(
-            data, save_json(data, json_file), len(stories), self.calls, self.warnings, failed
+            data, save_json(data, json_file), len(stories), self.calls, self.warnings, failed,
+            self.uncovered, instruction_actions, self.granulated,
         )
 
 
@@ -811,7 +1015,6 @@ def generate_test_list(
     initiative: InitiativeData,
     llm: JsonLlmClient,
     target_count: int | None,
-    count_mode: str,
     on_status: StatusCallback | None = None,
     json_file: Path = TEST_CASES_JSON_FILE,
     instructions: str = "",
@@ -823,9 +1026,9 @@ def generate_test_list(
     stories = plan_user_stories(requirements_data, ui_spec)
     if not stories:
         raise JsonGenerationError("Il JSON dei requisiti non contiene requisiti.")
-    allocate_targets(stories, target_count, count_mode)
+    allocate_targets(stories, target_count)
     generator = TestListGenerator(
         llm, initiative, on_status, instructions=instructions,
         titles_only=titles_only, screen_checks=screen_checks, **paths
     )
-    return generator.run(stories, json_file, precise=count_mode == COUNT_MODE_PRECISE and bool(target_count))
+    return generator.run(stories, json_file)

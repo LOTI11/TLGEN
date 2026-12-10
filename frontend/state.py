@@ -7,7 +7,7 @@ from typing import Any
 
 import streamlit as st
 
-from frontend.config import DEFAULT_TEST_COUNT_MODE, PIPELINE_STAGES, STEPS
+from frontend.config import PIPELINE_STAGES, STEPS
 
 _KEY = "tlgen"
 
@@ -26,7 +26,12 @@ def _initial_stage_status() -> dict[str, str]:
 class AppState:
     step: int = 0
     uploaded_documents: dict[str, bytes] = field(default_factory=dict)
-    uploader_nonce: int = 0
+    uploader_nonce: int = 0  # general documents uploader
+    jira_uploader_nonce: int = 0
+    confluence_uploader_nonce: int = 0
+    # Origin of each requirements document (services.source_origin.SourceOrigin value),
+    # decided by the upload box it was dropped into. Shares the keys of uploaded_documents.
+    document_origins: dict[str, str] = field(default_factory=dict)
     # UI designs (PNG/PDF exported from Figma): optional, same structure as above.
     uploaded_ui: dict[str, bytes] = field(default_factory=dict)
     ui_uploader_nonce: int = 0
@@ -36,12 +41,16 @@ class AppState:
         default_factory=lambda: {
             "name": "",
             "id": "",
+            "application_module": "",
             "epic": "",
             "requirement_id": "",
         }
     )
+    # Continue was pressed on the Documents screen: only then the notices about what is missing appear.
+    documents_checked: bool = False
     test_count: int = 0
-    test_count_mode: str = DEFAULT_TEST_COUNT_MODE
+    # Toggle "Numero di test desiderati": off = the agent decides how many tests to generate.
+    test_count_enabled: bool = False
     # Free-text instructions on how to set up the tests (optional, Initiative & Tests screen).
     test_instructions: str = ""
     # Only the test case titles: no steps, no description (and no Test Boost).
@@ -117,7 +126,7 @@ def visible_stages(state: AppState) -> tuple[tuple[str, str, str], ...]:
         stages = tuple(stage for stage in stages if stage[0] in state.active_stages)
     if state.titles_only:  # the test cases stage only lists the cases
         stages = tuple(
-            ("test_cases", "Generate test case titles", "Case list only: no steps, no description")
+            ("test_cases", "Generazione titoli dei casi di test", "Solo elenco dei casi: niente step e niente descrizione")
             if stage[0] == "test_cases"
             else stage
             for stage in stages

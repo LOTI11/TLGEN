@@ -1,19 +1,20 @@
-"""Modalità Test Boost: distribuzione obbligatoria del numero di step.
+"""Modalità Test Boost: soglie minime sul numero di step.
 
-Vincolo sull'intera test list: 15% dei casi oltre 25 step, 40% tra 21 e 25,
-25% tra 11 e 20, 20% tra 6 e 10 (precondizioni e Stato Base inclusi).
+Vincolo sull'intera test list (precondizioni e Stato Base inclusi), soglie MINIME e
+cumulative: almeno il 15% dei casi con più di 25 step, almeno il 40% con più di 20,
+almeno il 25% con più di 10, almeno il 20% con più di 5. Superarle è sempre
+consentito (anche il 100% dei casi a 26 step va bene): non c'è alcun massimo.
 
 Il modello genera i casi come sempre; il Boost lavora dopo, sul JSON finale:
 
-1. quote per fascia sul numero totale di casi (per eccesso sulle fasce lunghe,
-   il resto alla fascia 6-10);
-2. fasce assegnate in base agli step reali: i casi più lunghi vanno nelle fasce
-   più lunghe, così il riempimento è il minimo possibile;
-3. ogni caso sotto il minimo della propria fascia viene completato con gli step di
-   ``parser/boost/boostSteps.json`` fino al minimo esatto: prima i blocchi di
+1. numero minimo di casi per soglia sul totale (per eccesso);
+2. le soglie più alte vanno ai casi che le raggiungono con meno riempimento (più
+   step reali), purché possano arrivarci;
+3. ogni caso sotto la propria soglia viene completato con gli step di
+   ``parser/boost/boostSteps.json`` fino alla soglia esatta: prima i blocchi di
    operatività attivati dalle parole chiave, poi i modelli in ordine di priorità
    (verifiche degli elementi delle schermate raggiunte, layout, chiusura,
-   precondizioni);
+   precondizioni). I casi già sopra la soglia, e quelli non necessari, restano come sono;
 4. ogni caso modificato viene ricontrollato con ``check_standards``.
 
 Gli step reali non vengono mai tolti né modificati; gli step aggiunti sono
@@ -45,23 +46,25 @@ BOOST_REPORT_FILE = TEST_CASES_JSON_FILE.with_name("boost_report.json")
 
 @dataclass(frozen=True)
 class StepBucket:
+    """Soglia minima: almeno ``share`` dei casi con ``minimum`` step o più."""
+
     label: str
     minimum: int
-    maximum: int | None  # None = nessun massimo
     share: float
 
-    def contains(self, count: int) -> bool:
-        return count >= self.minimum and (self.maximum is None or count <= self.maximum)
+    def reached(self, count: int) -> bool:
+        return count >= self.minimum
 
 
-# Dalla più lunga alla più corta: l'ordine conta per l'assegnazione.
+# Dalla soglia più alta alla più bassa: l'ordine conta per l'assegnazione.
 STEP_BUCKETS: tuple[StepBucket, ...] = (
-    StepBucket("Oltre 25", 26, None, 0.15),
-    StepBucket("21-25", 21, 25, 0.40),
-    StepBucket("11-20", 11, 20, 0.25),
-    StepBucket("6-10", 6, 10, 0.20),
+    StepBucket("Oltre 25", 26, 0.15),
+    StepBucket("Oltre 20", 21, 0.40),
+    StepBucket("Oltre 10", 11, 0.25),
+    StepBucket("Oltre 5", 6, 0.20),
 )
 
+NO_BUCKET = "—"  # caso non necessario a nessuna soglia: resta com'è
 _UNLIMITED = 10**6  # obiettivo usato per misurare la capacità di un caso
 _QUOTED = re.compile(r"'([^']+)'")
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
@@ -116,8 +119,30 @@ class BoostReport:
     def met(self) -> bool:
         return all(b.met for b in self.buckets) and not self.warnings
 
+    def exclusive_bands(self) -> list[dict[str, Any]]:
+        """Casi per fascia di step, senza sovrapposizioni (ogni caso in una sola fascia)."""
+        minimums = sorted((b.bucket.minimum for b in self.buckets), reverse=True)
+        counts = [c.steps_after for c in self.cases]
+        labels = [f"Oltre {minimums[0] - 1}"]
+        labels += [f"{low}-{high - 1}" for low, high in zip(minimums[1:], minimums)]
+        labels.append(f"Fino a {minimums[-1] - 1}")
+        bands = []
+        for i, label in enumerate(labels):
+            high = minimums[i - 1] if i else None
+            low = minimums[i] if i < len(minimums) else None
+            n = sum(1 for x in counts if (low is None or x >= low) and (high is None or x < high))
+            bands.append(
+                {
+                    "fascia": label,
+                    "casi": n,
+                    "percentuale": round(100 * n / self.total_cases, 1) if self.total_cases else 0,
+                }
+            )
+        return bands
+
     def to_json(self) -> dict[str, Any]:
         return {
+            "fasce_esclusive": self.exclusive_bands(),
             "buckets": [
                 {
                     "fascia": b.bucket.label,
@@ -131,6 +156,7 @@ class BoostReport:
             ],
             "step_reali": self.real_steps,
             "step_aggiunti": self.added_steps,
+            "distribuzione": [{"caso": c.title, "prima": c.steps_before, "dopo": c.steps_after} for c in self.cases],
             "avvisi": self.warnings,
             "casi": [
                 {
@@ -150,51 +176,49 @@ class BoostReport:
 # ------------------------------------------------------------------ quote e fasce
 
 
-# Fascia che cede i casi in eccesso quando tutte le quote sono arrotondate per eccesso
-# (scelta dell'utente del 25/11: le altre tre restano sempre per eccesso).
-YIELDING_BUCKET = "11-20"
+def required_counts(total: int, buckets: Sequence[StepBucket] = STEP_BUCKETS) -> list[int]:
+    """Casi minimi per soglia (cumulativi, per eccesso, al massimo ``total``)."""
+    return [min(total, math.ceil(round(total * b.share, 6))) for b in buckets]
 
 
-def compute_quotas(
-    total: int, buckets: Sequence[StepBucket] = STEP_BUCKETS, yielding: str = YIELDING_BUCKET
-) -> list[int]:
-    """Casi per fascia: ogni quota per eccesso; l'eccedenza la cede ``yielding``.
+def compute_quotas(total: int, buckets: Sequence[StepBucket] = STEP_BUCKETS) -> list[int]:
+    """Casi da assegnare a ogni soglia: le differenze dei minimi cumulativi.
 
-    Le percentuali sommano a 100, quindi con la maggior parte dei totali gli
-    arrotondamenti per eccesso superano i casi disponibili (174 casi: 27+70+44+35 =
-    176): i casi in più vengono tolti dalla fascia ``yielding`` e, se non basta,
-    dalle altre partendo dalla più corta.
+    Un caso che raggiunge la soglia più alta soddisfa anche le più basse, quindi
+    a ogni soglia servono solo i casi in più rispetto alla precedente.
     """
-    quotas = [math.ceil(round(total * b.share, 6)) for b in buckets]
-    excess = sum(quotas) - total
-    labels = [b.label for b in buckets]
-    order = ([labels.index(yielding)] if yielding in labels else []) + list(range(len(buckets) - 1, -1, -1))
-    for i in order:
-        if excess <= 0:
-            break
-        cut = min(excess, quotas[i])
-        quotas[i] -= cut
-        excess -= cut
+    quotas: list[int] = []
+    covered = 0
+    for needed in required_counts(total, buckets):
+        quotas.append(max(0, needed - covered))
+        covered += quotas[-1]
     return quotas
 
 
 def assign_buckets(
-    step_counts: Sequence[int], quotas: Sequence[int], capacities: Sequence[int] | None = None
+    step_counts: Sequence[int],
+    quotas: Sequence[int],
+    capacities: Sequence[int] | None = None,
+    minimums: Sequence[int] | None = None,
 ) -> list[int]:
-    """Indice di fascia per ogni caso: alle fasce più lunghe i casi che possono arrivarci.
+    """Indice di soglia per ogni caso (``len(quotas)`` = nessuna soglia necessaria).
 
-    ``capacities`` = step massimi raggiungibili da ogni caso (reali + riempitivi
-    applicabili). Ordine: prima la capacità, poi gli step reali (a parità di
-    capacità serve meno riempimento).
+    Dalla soglia più alta alla più bassa si scelgono i casi che possono raggiungerla
+    (``capacities`` = step massimi raggiungibili, reali + riempitivi) con più step
+    reali, cioè con meno riempimento. Se i casi che possono arrivarci non bastano, si
+    completa con quelli di capacità maggiore (il Boost segnalerà il mancato obiettivo).
     """
     capacities = step_counts if capacities is None else capacities
-    order = sorted(range(len(step_counts)), key=lambda i: (-capacities[i], -step_counts[i], i))
-    assigned = [len(quotas) - 1] * len(step_counts)
-    position = 0
+    none = len(quotas)
+    assigned = [none] * len(step_counts)
+    free = set(range(len(step_counts)))
     for bucket_index, quota in enumerate(quotas):
-        for i in order[position : position + quota]:
+        floor = minimums[bucket_index] if minimums is not None else 0
+        able = sorted((i for i in free if capacities[i] >= floor), key=lambda i: (-step_counts[i], -capacities[i], i))
+        rest = sorted((i for i in free if capacities[i] < floor), key=lambda i: (-capacities[i], -step_counts[i], i))
+        for i in (able + rest)[:quota]:
             assigned[i] = bucket_index
-        position += quota
+            free.discard(i)
     return assigned
 
 
@@ -372,7 +396,7 @@ class _CaseFiller:
                 return None
             step[name] = text
         result = _fold(step["expected_result"])
-        if result in self.seen_results:
+        if result in self.seen_results and not template.get("esito_ripetibile"):
             return None
         return step
 
@@ -537,18 +561,18 @@ def boost_test_list(
     capacities = [
         len(_CaseFiller(c, config, ui_spec, _UNLIMITED, None).fill()) for c in cases
     ]
-    assigned = assign_buckets(counts, quotas, capacities)
+    assigned = assign_buckets(counts, quotas, capacities, [b.minimum for b in buckets])
     warnings: list[str] = []
     boosted: list[dict[str, Any]] = []
     results: list[CaseBoost] = []
 
     for index, (case, bucket_index) in enumerate(zip(cases, assigned)):
-        bucket = buckets[bucket_index]
+        bucket = buckets[bucket_index] if bucket_index < len(buckets) else None
         title = str(case.get("test_case_title") or f"caso {index + 1}")
-        info = CaseBoost(index, title, bucket.label, counts[index], counts[index])
+        info = CaseBoost(index, title, bucket.label if bucket else NO_BUCKET, counts[index], counts[index])
         new_case = dict(case)
-        if counts[index] < bucket.minimum:
-            filler = _CaseFiller(case, config, ui_spec, bucket.minimum, bucket.maximum, bucket.label)
+        if bucket is not None and counts[index] < bucket.minimum:
+            filler = _CaseFiller(case, config, ui_spec, bucket.minimum, None, bucket.label)
             steps = filler.fill()
             candidate = {**case, "steps": steps}
             issues = _standard_issues(candidate)
@@ -561,22 +585,17 @@ def boost_test_list(
                 info.added_positions = filler.added_positions
             if info.steps_after < bucket.minimum:
                 warnings.append(
-                    f"'{title}': {info.steps_after} step, sotto il minimo di {bucket.minimum} "
-                    f"della fascia {bucket.label} (modelli insufficienti)"
+                    f"'{title}': {info.steps_after} step, sotto la soglia di {bucket.minimum} "
+                    f"({bucket.label}): modelli insufficienti"
                 )
-        elif bucket.maximum is not None and counts[index] > bucket.maximum:
-            warnings.append(
-                f"'{title}': {counts[index]} step reali, oltre il massimo della fascia {bucket.label}"
-            )
         boosted.append(new_case)
         results.append(info)
 
-    bucket_results = [BucketResult(b, q) for b, q in zip(buckets, quotas)]
-    for info in results:
-        for result in bucket_results:
-            if result.bucket.contains(info.steps_after):
-                result.actual += 1
-                break
+    required = required_counts(len(cases), buckets)
+    bucket_results = [
+        BucketResult(b, need, sum(1 for info in results if b.reached(info.steps_after)))
+        for b, need in zip(buckets, required)
+    ]
     return BoostReport({**data, "test_cases": boosted}, bucket_results, results, warnings)
 
 
@@ -601,5 +620,5 @@ def run_boost(
 
 
 def bucket_summary(report: BoostReport) -> str:
-    """Riga breve per lo stato dello stage: ottenuto/obiettivo per fascia."""
+    """Riga breve per lo stato dello stage: ottenuto/minimo per soglia."""
     return " · ".join(f"{b.bucket.label}: {b.actual}/{b.target}" for b in report.buckets)

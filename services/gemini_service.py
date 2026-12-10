@@ -173,7 +173,7 @@ class GeminiService:
                     raise
                 if on_status:
                     reason = "quota reached" if exc.code == 429 else f"service error {exc.code}"
-                    on_status(f"Gemini {reason}: waiting {delay}s (retry {attempt})…")
+                    on_status(f"Gemini {reason}: attesa di {delay}s (tentativo {attempt})…")
                 if cancel is not None:
                     cancel.wait(delay)
                 else:

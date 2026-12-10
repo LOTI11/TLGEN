@@ -24,4 +24,4 @@ def render_stepper(current: int) -> None:
             f'<div class="tl-step {css}" role="listitem"{aria}><div class="tl-step-bar"></div>'
             f'<div class="tl-step-label">{mark}{idx + 1}. {html.escape(label)}</div></div>'
         )
-    st.html(f'<div class="tl-stepper" role="list" aria-label="Progress">{"".join(items)}</div>')
+    st.html(f'<div class="tl-stepper" role="list" aria-label="Avanzamento">{"".join(items)}</div>')

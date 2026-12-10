@@ -95,7 +95,7 @@ def request_json(
     last_error = ""
     for attempt in range(1, max_attempts + 1):
         if attempt > 1 and on_status:
-            on_status(f"Invalid JSON, asking the model again (attempt {attempt}/{max_attempts})…")
+            on_status(f"JSON non valido, nuova richiesta al modello (tentativo {attempt}/{max_attempts})…")
         result = llm.generate_json(
             prompt,
             files=files,

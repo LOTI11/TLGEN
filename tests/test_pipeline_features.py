@@ -112,10 +112,10 @@ def test_retry_reuses_the_finished_stages_and_says_where_it_resumes(workers):
     assert "_work_generate_requirements" not in new_calls
     assert "_work_consolidate" not in new_calls
     assert "_work_generate_test_cases" in new_calls and "_work_write_prompt1" in new_calls
-    assert state.retry_note.startswith("Retry at ")
-    assert "resuming from: Generate test cases" in state.retry_note
-    assert "3 stages reused" in state.retry_note
-    assert state.stage_detail["requirements"].startswith("Reused from the previous run")
+    assert state.retry_note.startswith("Nuovo tentativo alle ")
+    assert "riparte da: Generazione casi di test" in state.retry_note
+    assert "3 fasi riutilizzate" in state.retry_note
+    assert state.stage_detail["requirements"].startswith("Riutilizzato dall'esecuzione precedente")
     assert all(state.stage_status[k] == STAGE_DONE for k in state.active_stages)
     # the results of the reused stages are back, without duplicated report items or warnings
     assert state.requirements_json == '{"requirements": [1, 2]}'
@@ -134,7 +134,7 @@ def test_retry_note_carries_the_current_date_and_time(workers):
     behaviour["fail_test_cases"] = False
     actions.prepare_retry(state)
     _run(state)
-    assert re.match(r"Retry at \d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2} · ", state.retry_note)
+    assert re.match(r"Nuovo tentativo alle \d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2} · ", state.retry_note)
 
 
 def test_a_changed_input_invalidates_the_stages_that_depend_on_it(workers):
@@ -152,7 +152,7 @@ def test_a_changed_input_invalidates_the_stages_that_depend_on_it(workers):
     new_calls = calls[first_calls:]
     assert "_work_prepare_inputs" not in new_calls  # documents did not change: reused
     assert "_work_generate_requirements" in new_calls and "_work_consolidate" in new_calls
-    assert "resuming from: Generate requirements (1 stages reused)" in state.retry_note
+    assert "riparte da: Generazione requisiti (1 fasi riutilizzate)" in state.retry_note
 
 
 def test_changed_documents_restart_from_the_beginning(workers):
@@ -164,7 +164,7 @@ def test_changed_documents_restart_from_the_beginning(workers):
     actions.prepare_retry(state)
     _run(state)
     assert calls.count("_work_prepare_inputs") == 2
-    assert "nothing to reuse, restarting from: Prepare inputs" in state.retry_note
+    assert "niente da riutilizzare, riparte da: Preparazione input" in state.retry_note
 
 
 def test_a_fresh_generate_does_not_reuse_anything(workers):
@@ -238,7 +238,7 @@ def test_tokens_are_counted_on_the_stage_that_is_running():
     assert state.stage_usage["requirements"] == {"input": 150, "output": 30, "reasoning": 5, "requests": 2}
     assert state.stage_usage["ui"]["requests"] == 1
     assert _usage_text(state.stage_usage["requirements"]) == (
-        "tokens: input 150 · output 30 · reasoning 5 · 2 requests"
+        "token: input 150 · output 30 · ragionamento 5 · 2 richieste"
     )
     assert _usage_text({}) == "" and _usage_text(None) == ""
 
@@ -352,8 +352,8 @@ def test_documents_screen_shows_the_check_of_each_file():
     at.run()
     assert not at.exception
     captions = [c.value for c in at.caption]
-    assert any("empty template" in c for c in captions)
-    assert sum("characters" in c for c in captions) == 2
+    assert any("template vuoto" in str(e.value) for e in at.get("html"))  # file note under the document
+    assert sum("caratteri" in c for c in captions) == 2
     assert state.inspections["modello.md"].warnings and not state.inspections["vero.md"].warnings
 
 
@@ -362,14 +362,14 @@ def test_generation_screen_shows_the_retry_label_usage_and_hides_inactive_stages
     state = at.session_state[STATE_KEY]
     state.step = len(STEPS) - 1
     state.active_stages = tuple(k for k, _, _ in PIPELINE_STAGES if k not in ("boost", "ui", "consolidate"))
-    state.retry_note = "Retry at 02/12/2026 14:35:07 · resuming from: Generate test cases (3 stages reused)"
+    state.retry_note = "Nuovo tentativo alle 02/12/2026 14:35:07 · riparte da: Generazione casi di test (3 fasi riutilizzate)"
     state.stage_usage["requirements"] = {"input": 3636, "output": 1157, "reasoning": 2522, "requests": 2}
     at.run()
     assert not at.exception
-    assert any("Retry at 02/12/2026 14:35:07" in i.value for i in at.info)
+    assert any("Nuovo tentativo alle 02/12/2026 14:35:07" in i.value for i in at.info)
     html_blocks = " ".join(str(e.value) for e in at.get("html") if hasattr(e, "value"))
-    assert "tokens: input 3,636" in html_blocks
-    assert "Test Boost" not in html_blocks and "Analyze UI designs" not in html_blocks
+    assert "token: input 3,636" in html_blocks
+    assert "Test Boost" not in html_blocks and "Analisi design UI" not in html_blocks
 
 
 # ----------------------------------------------------- only titles (no steps)
@@ -382,8 +382,8 @@ def test_titles_only_removes_the_boost_and_relabels_the_test_cases_stage():
     assert "boost" not in actions.active_stage_keys(state)
     state.active_stages = tuple(actions.active_stage_keys(state))
     labels = {key: label for key, label, _ in visible_stages(state)}
-    assert labels["test_cases"] == "Generate test case titles" and "boost" not in labels
-    assert labels["requirements"] == "Generate requirements"  # the other stages are untouched
+    assert labels["test_cases"] == "Generazione titoli dei casi di test" and "boost" not in labels
+    assert labels["requirements"] == "Generazione requisiti"  # the other stages are untouched
 
 
 def test_titles_only_is_part_of_the_test_cases_fingerprint():
@@ -469,6 +469,7 @@ def test_the_count_summary_shows_the_requirement_cases_the_screen_checks_and_the
     state = at.session_state[STATE_KEY]
     state.step = len(STEPS) - 1
     state.test_count = 3
+    state.test_count_enabled = True
     state.stage_status = {key: STAGE_DONE for key, _, _ in PIPELINE_STAGES}
     state.test_cases_json = json.dumps(
         {"test_cases": [{}, {}, {}, {"origin": "screen"}, {"origin": "screen"}]}
@@ -476,9 +477,9 @@ def test_the_count_summary_shows_the_requirement_cases_the_screen_checks_and_the
     at.run()
     assert not at.exception
     metrics = {m.label: m.value for m in at.metric}
-    assert metrics["Generated (requirements)"] == "3" and metrics["Difference"] == "+0"  # not 5 / +2
-    assert metrics["Screen checks"] == "2" and metrics["Total generated"] == "5"  # what the Excel holds
-    assert any("Total generated: 5 = 3 from the requirements + 2 screen checks" in c.value for c in at.caption)
+    assert metrics["Generati (requisiti)"] == "3" and metrics["Differenza"] == "+0"  # not 5 / +2
+    assert metrics["Verifiche schermate"] == "2" and metrics["Totale generati"] == "5"  # what the Excel holds
+    assert any("Totale generati: 5 = 3 dai requisiti + 2 verifiche schermate" in c.value for c in at.caption)
 
 
 def test_without_screen_checks_the_summary_keeps_its_three_numbers():
@@ -486,7 +487,8 @@ def test_without_screen_checks_the_summary_keeps_its_three_numbers():
     state = at.session_state[STATE_KEY]
     state.step = len(STEPS) - 1
     state.test_count = 3
+    state.test_count_enabled = True
     state.stage_status = {key: STAGE_DONE for key, _, _ in PIPELINE_STAGES}
     state.test_cases_json = json.dumps({"test_cases": [{}, {}, {}]})
     at.run()
-    assert {m.label for m in at.metric} == {"Requested (indicative)", "Generated", "Difference"}
+    assert {m.label for m in at.metric} == {"Desiderati", "Generati", "Differenza"}

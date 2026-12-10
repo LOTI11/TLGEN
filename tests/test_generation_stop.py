@@ -257,7 +257,7 @@ def _running_app() -> tuple[AppTest, actions.PipelineRun]:
 def test_stop_button_is_shown_while_running_and_locks_back():
     at, run = _running_app()
     assert not at.exception
-    assert at.button(key="btn_stop").label == "Stop generation"
+    assert at.button(key="btn_stop").label == "Interrompi la generazione"
     assert at.button(key="btn_back_locked").disabled
     run.cancel()
 
@@ -267,7 +267,7 @@ def test_clicking_stop_cancels_the_run():
     at.button(key="btn_stop").click().run()
     assert not at.exception
     assert run.token.cancelled
-    assert at.button(key="btn_stop").label == "Stopping…"
+    assert at.button(key="btn_stop").label == "Interruzione…"
     assert at.button(key="btn_stop").disabled
 
 
@@ -280,6 +280,6 @@ def test_stopped_generation_offers_retry_and_explains_the_cost():
     at.run()
     assert not at.exception
     assert not any(b.key == "btn_stop" for b in at.button)
-    assert any("Generation stopped" in w.value for w in at.warning)
+    assert any("Generazione interrotta" in w.value for w in at.warning)
     assert any(b.key == "btn_retry" for b in at.button)
     assert not at.button(key="btn_back").disabled
